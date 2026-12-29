@@ -6,7 +6,9 @@
 
 **Tactical Intelligence That Acts Now.** A voice assistant for the Mac that does things on the screen for you.
 
-**[Download Titan for Mac](https://github.com/ayaanrustagi/titan/releases/latest/download/Titan.dmg)**
+<a href="https://github.com/ayaanrustagi/titan/releases/latest/download/Titan.dmg"><img src="docs/images/download.svg" width="300" alt="Download for Mac"></a>
+
+[All releases](https://github.com/ayaanrustagi/titan/releases)
 
 <img src="docs/images/home.jpg" width="820" alt="Titan's main window: the helmet logo on a colored sound wave, with the words What can I do for you?">
 
