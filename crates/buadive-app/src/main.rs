@@ -1,0 +1,1017 @@
+mod app_control;
+mod dependencies;
+mod updates;
+mod package;
+mod art;
+mod confirm;
+mod connect;
+#[cfg(target_os = "macos")]
+mod drawing;
+mod install;
+// On a Mac the window is SwiftUI, which leaves the Rune drawing code unused.
+#[cfg_attr(target_os = "macos", allow(dead_code, unused_imports))]
+mod companion;
+mod instance;
+mod mcp;
+// The Mac shares the notch's state and rules, and leaves the Windows drawing code unused.
+#[cfg_attr(target_os = "macos", allow(dead_code, unused_imports))]
+mod notch;
+mod startup;
+
+use anyhow::{Context, Result};
+use buadive_agent::{
+    run_dive_arena, run_sandbox_deterministic_tests, run_sandbox_window_process, run_test_case,
+    AgentHarness, TestMode, ToolExecutor,
+};
+use buadive_core::{
+    AppConfig, NetworkMonitor, ProviderKind, ReasoningEffort, SteerEvent, SteerSignal, SteeringHub,
+    TraceStore,
+};
+use buadive_cursor::{AppCatalog, CursorAnimator};
+use buadive_providers::{probe_all_providers, ProviderEngine};
+use buadive_uia::{UiaEngine, UiaEventWatcher};
+use buadive_voice::{TranscribeEngine, VoiceEngine};
+use clap::{Parser, Subcommand};
+use parking_lot::RwLock;
+use std::path::Path;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[derive(Parser)]
+#[command(
+    name = "buadive",
+    version,
+    about = "Titan: Ultra-fast pure-Rust computer-use agent"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Launch Dynamic Notch + Full Companion Observability App (default)
+    Gui {
+        /// Start silently in the system tray with Dynamic Notch active (used for login startup)
+        #[arg(long)]
+        background: bool,
+    },
+    /// Run a live desktop task and print the full observability trace + timings
+    Run {
+        goal: String,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+        #[arg(long)]
+        no_cursor: bool,
+        /// Simulate a mid-flight 3-word voice steer after N milliseconds
+        #[arg(long)]
+        steer_after: Option<String>,
+        #[arg(long, default_value_t = 1200)]
+        steer_delay_ms: u64,
+        #[arg(long)]
+        trace_out: Option<String>,
+    },
+    /// Inspect foreground window accessibility DOM + estimated token count
+    UiaDump {
+        #[arg(long, default_value_t = 60)]
+        max_nodes: usize,
+    },
+    /// Probe all BYOS subscription CLIs and models
+    Providers {
+        #[arg(long)]
+        discover: bool,
+    },
+    /// Verify local streaming STT (transcribe.cpp + Moonshine Medium / Nemotron GGUF, optional --wav real speech test)
+    TestStt {
+        #[arg(long)]
+        wav: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+    },
+    /// Probe the default microphone + 16 kHz resampler + VAD levels
+    TestMic {
+        #[arg(long, default_value_t = 1500)]
+        ms: u64,
+    },
+    /// Run built-in Sandbox & Live Computer benchmark suite
+    TestSuite {
+        #[arg(long, default_value = "sandbox")]
+        mode: String,
+        #[arg(long)]
+        provider: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        effort: Option<String>,
+    },
+    /// Run deterministic Dive Arena replay benchmark suite and optional local Win32 sandbox fixture check
+    Arena {
+        #[arg(long, default_value_t = 15)]
+        trials: usize,
+        /// Also run the real out-of-process Win32 accessible sandbox fixture suite
+        #[arg(long)]
+        live: bool,
+    },
+    /// Probe internet reachability & latency to distinguish weak Wi-Fi from slow AI providers
+    NetCheck,
+    /// Internal: run the out-of-process UIA helper bound to a supervisor job
+    UiaHelper,
+    /// Internal: run the out-of-process accessible sandbox target window
+    SandboxWindow {
+        #[arg(long)]
+        state_file: String,
+    },
+    /// Run built-in MCP server (stdio by default, or `--http 127.0.0.1:8787` Streamable HTTP)
+    Mcp {
+        /// Optional Streamable HTTP loopback address (e.g. `127.0.0.1:8787`); omits for stdio
+        #[arg(long, num_args = 0..=1, default_missing_value = "127.0.0.1:8787")]
+        http: Option<String>,
+    },
+    /// Register Titan MCP server in Claude Code
+    Connect {
+        /// Target client: claude
+        #[arg(default_value = "claude")]
+        client: String,
+        /// Print the command without running it
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Generate an offline Ed25519 release signing keypair (keep the private key OFF GitHub!)
+    ReleaseKeygen {
+        /// Destination file for the PKCS#8 Ed25519 private key (outside the repo)
+        #[arg(long)]
+        out: String,
+    },
+    /// Sign a built Windows installer offline with your Ed25519 key to produce `BUA-Dive-Setup.exe.sig`
+    SignRelease {
+        /// Path to the offline PKCS#8 Ed25519 private key file
+        #[arg(long)]
+        key: String,
+        /// Exact GitHub release tag (e.g. `v3.0.0`)
+        #[arg(long)]
+        tag: String,
+        /// Path to the built installer (`target/release/BUA-Dive-Setup.exe`)
+        #[arg(long)]
+        file: String,
+        /// Optional output path for the `.sig` file (defaults to `<file>.sig`)
+        #[arg(long)]
+        out: Option<String>,
+    },
+    /// Render the Rune UI headlessly to a PNG screenshot for visual inspection
+    Snap {
+        #[arg(long, default_value = "buadive-ui.png")]
+        out: String,
+        #[arg(long, default_value = "timeline")]
+        tab: String,
+    },
+}
+
+fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,winit=warn,eframe=warn,egui_glow=warn".into()),
+        )
+        // `mcp` and `uia-helper` send their messages on stdout.
+        .with_writer(std::io::stderr)
+        .init();
+
+    // Ensure DPI awareness on Windows so UIA rects, BitBlt screenshots, and cursor overlay align 1:1!
+    #[cfg(windows)]
+    unsafe {
+        let _ = windows::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+
+    let cli = Cli::parse();
+    #[cfg(target_os = "macos")]
+    drawing::start();
+    #[cfg(unix)]
+    if let Err(e) = buadive_core::paths::secure_app_dir() {
+        tracing::warn!("Other accounts may be able to read the Titan folder: {e}");
+    }
+    #[cfg(windows)]
+    if cli.command.is_none() {
+        let path = std::env::current_exe()?;
+        if package::is_setup(&path) {
+            let result = package::setup(&path, true);
+            if let Err(e) = &result { package::report_error(e); }
+            return result;
+        }
+    }
+    #[cfg(windows)]
+    if matches!(&cli.command, None | Some(Commands::Gui { .. })) {
+        // Explorer creates a private console for console-subsystem executables.
+        // Keep CLI output and any terminal the user actually launched from.
+        use windows::Win32::System::Console::{FreeConsole, GetConsoleProcessList};
+        unsafe {
+            if GetConsoleProcessList(&mut [0; 2]) == 1 { let _ = FreeConsole(); }
+        }
+    }
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+
+    match cli.command.unwrap_or(Commands::Gui { background: false }) {
+        Commands::Gui { background } => run_gui(rt, background),
+        Commands::Run {
+            goal,
+            provider,
+            model,
+            effort,
+            no_cursor,
+            steer_after,
+            steer_delay_ms,
+            trace_out,
+        } => run_desktop_task(&rt, run_cli_task(
+            goal,
+            provider,
+            model,
+            effort,
+            no_cursor,
+            steer_after,
+            steer_delay_ms,
+            trace_out,
+        )),
+        Commands::UiaDump { max_nodes } => rt.block_on(run_uia_dump(max_nodes)),
+        Commands::Providers { discover } => rt.block_on(run_providers_probe(discover)),
+        Commands::TestStt { wav, model } => run_test_stt(wav, model),
+        Commands::TestMic { ms } => {
+            println!("{}", buadive_voice::probe_microphone(ms)?);
+            Ok(())
+        }
+        Commands::TestSuite {
+            mode,
+            provider,
+            model,
+            effort,
+        } => run_desktop_task(&rt, run_test_suite(mode, provider, model, effort)),
+        Commands::Arena { trials, live } => {
+            let report = run_dive_arena(trials);
+            println!("{}", report.to_markdown());
+            anyhow::ensure!(report.all_gates_passed, "One or more Dive Arena gates failed");
+            if live {
+                println!("\n## Dive Arena Live Win32 Sandbox Fixtures\n");
+                let uia = UiaEngine::start()?;
+                let apps = AppCatalog::new_indexed();
+                let exec = ToolExecutor::new(uia, None, apps);
+                let harness = AgentHarness::new(
+                    ProviderEngine::new(),
+                    exec,
+                    TraceStore::new(),
+                    SteeringHub::new(),
+                );
+                let cfg = AppConfig::load();
+                let results = rt.block_on(run_sandbox_deterministic_tests(&harness, &cfg));
+                let mut all_ok = true;
+                for r in &results {
+                    println!(
+                        "- **[{}]** {} ({}ms) — {}",
+                        if r.passed { "PASS" } else { "FAIL" },
+                        r.name,
+                        r.duration_ms,
+                        r.details
+                    );
+                    if !r.passed {
+                        all_ok = false;
+                    }
+                }
+                anyhow::ensure!(all_ok, "One or more live Win32 sandbox fixture tests failed");
+            }
+            Ok(())
+        }
+        Commands::NetCheck => rt.block_on(async {
+            let mon = NetworkMonitor::new();
+            let snap = mon.probe(true).await;
+            println!("Network status: {:?}", snap.status);
+            if let Some(badge) = snap.notch_badge() {
+                println!("Notch badge:    {}", badge);
+            }
+            if let Some(prompt) = snap.user_prompt() {
+                println!("User prompt:    {}", prompt);
+            }
+            Ok(())
+        }),
+        Commands::UiaHelper => rt.block_on(buadive_uia::run_uia_helper_stdio()),
+        Commands::SandboxWindow { state_file } => run_sandbox_window_process(Path::new(&state_file)),
+        Commands::Mcp { http } => match http {
+            Some(addr) => run_with_overlays(&rt, mcp::run_http_server(addr)),
+            None => run_with_overlays(&rt, mcp::run_stdio_server()),
+        },
+        Commands::Connect { client, dry_run } => connect::run_connect(&client, dry_run),
+        Commands::ReleaseKeygen { out } => {
+            let pub_hex = updates::generate_signing_keypair(Path::new(&out))?;
+            println!("Saved offline Ed25519 private key to {out}");
+            println!("Keep that private key OFF GitHub. Embed this public key in builds:");
+            println!("BUADIVE_RELEASE_PUBKEY={pub_hex}");
+            Ok(())
+        }
+        Commands::SignRelease { key, tag, file, out } => {
+            let (sig_path, sha) = updates::sign_release_file(
+                Path::new(&key),
+                &tag,
+                Path::new(&file),
+                out.as_deref().map(Path::new),
+            )?;
+            println!("Signed {} (sha256: {}) -> {}", file, sha, sig_path.display());
+            Ok(())
+        }
+        Commands::Snap { out, tab } => {
+            if tab == "notch" { return notch::preview(&out); }
+            if tab == "annotations" { return buadive_cursor::annotate::preview(&out); }
+            let t = match tab.to_ascii_lowercase().as_str() {
+                "models" => companion::ActiveTab::Models,
+                "tests" => companion::ActiveTab::Tests,
+                _ => companion::ActiveTab::Timeline,
+            };
+            companion::render_headless_snap(&out, t, &tab)?;
+            println!("Rendered Rune UI snapshot to {}", out);
+            Ok(())
+        }
+    }
+}
+
+/// The MCP server skips the checks in `run_desktop_task`, so it can start and report what is missing.
+#[cfg(windows)]
+fn run_with_overlays(rt: &tokio::runtime::Runtime, task: impl Future<Output = Result<()>>) -> Result<()> {
+    rt.block_on(task)
+}
+
+/// The main thread draws the overlays and takes the clicks on the confirmation card, so it has to
+/// run the app's loop while the task works. The MCP server skips the checks in `run_desktop_task`,
+/// so it can start and report what is missing.
+#[cfg(target_os = "macos")]
+fn run_with_overlays(
+    rt: &tokio::runtime::Runtime,
+    task: impl Future<Output = Result<()>> + Send + 'static,
+) -> Result<()> {
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy, NSEvent, NSEventModifierFlags, NSEventType};
+    let mtm = objc2::MainThreadMarker::new().expect("called from main");
+    let app = NSApplication::sharedApplication(mtm);
+    app.setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+    let task = rt.spawn(task);
+    let waiter = rt.spawn(async move {
+        let result = task.await;
+        buadive_cursor::panel::on_main(|mtm| {
+            let app = NSApplication::sharedApplication(mtm);
+            app.stop(None);
+            // The loop only looks at the stop after its next event.
+            let wake = NSEvent::otherEventWithType_location_modifierFlags_timestamp_windowNumber_context_subtype_data1_data2(
+                NSEventType::ApplicationDefined,
+                objc2_foundation::NSPoint::ZERO,
+                NSEventModifierFlags::empty(),
+                0.0,
+                0,
+                None,
+                0,
+                0,
+                0,
+            );
+            if let Some(wake) = wake {
+                app.postEvent_atStart(&wake, true);
+            }
+        });
+        result
+    });
+    app.run();
+    rt.block_on(waiter)??
+}
+
+#[cfg(windows)]
+fn run_desktop_task(rt: &tokio::runtime::Runtime, task: impl Future<Output = Result<()>>) -> Result<()> {
+    run_with_overlays(rt, task)
+}
+
+#[cfg(target_os = "macos")]
+fn run_desktop_task(
+    rt: &tokio::runtime::Runtime,
+    task: impl Future<Output = Result<()>> + Send + 'static,
+) -> Result<()> {
+    anyhow::ensure!(buadive_uia::ax::request_access(), "{}", buadive_uia::ax::ACCESS_HELP);
+    if !buadive_cursor::screenshot::request_screen_recording() {
+        tracing::warn!("Screen Recording is off, so screenshots will fail. Enable it in System Settings > Privacy & Security.");
+    }
+    run_with_overlays(rt, task)
+}
+
+/// Asks the person at the screen before an action that needs approval.
+fn ask_person(voice: Option<VoiceEngine>, hub: SteeringHub) -> impl Fn(&str, &str, &str) -> bool + Send + Sync + 'static {
+    move |action, target, detail| {
+        let request = confirm::ConfirmRequest {
+            action: action.to_string(),
+            target: target.to_string(),
+            detail: detail.to_string(),
+        };
+        confirm::approved(&request, voice.clone(), Some(hub.clone()))
+    }
+}
+
+fn run_gui(rt: tokio::runtime::Runtime, start_in_background: bool) -> Result<()> {
+    let Some(instance) = instance::claim(&AppConfig::config_path()).map(Arc::new) else {
+        return Ok(());
+    };
+    updates::cleanup_stale();
+    // Both calls show the system prompt once. The timeline reports a missing permission.
+    #[cfg(target_os = "macos")]
+    {
+        buadive_uia::ax::request_access();
+        buadive_cursor::screenshot::request_screen_recording();
+    }
+    let cfg = Arc::new(RwLock::new(AppConfig::load()));
+    let hub = SteeringHub::new();
+    let traces = TraceStore::new();
+    let uia = UiaEngine::start()?;
+    let apps = AppCatalog::new_indexed();
+    let cursor = CursorAnimator::start(hub.clone(), cfg.read().human_override_enabled).ok();
+    let providers = ProviderEngine::new();
+    providers.set_startup_notify(|| notch::wake());
+    let watcher = UiaEventWatcher::start(
+        uia.clone(),
+        hub.clone(),
+        cfg.read().dom_debounce_ms,
+        rt.handle().clone(),
+    )
+    .ok();
+    let mut executor = ToolExecutor::new(uia, cursor, apps.clone());
+    if let Some(ref w) = watcher {
+        executor = executor.with_uia_signal(w.change_signal());
+    }
+    let voice = VoiceEngine::start(cfg.read().voice.clone(), hub.clone());
+    #[cfg(target_os = "macos")]
+    drawing::give_voice(voice.speech_guard().clone());
+    let confirm_cfg = Arc::clone(&cfg);
+    let ask = ask_person(Some(voice.clone()), hub.clone());
+    let mut harness = AgentHarness::new(providers.clone(), executor, traces, hub.clone())
+        .with_confirm_handler(move |action, target, detail| {
+            // Respect live config toggle even if flipped mid-run in Settings
+            !confirm_cfg.read().confirm_dialog_enabled || ask(action, target, detail)
+        });
+    if let Some(ref w) = watcher {
+        harness = harness.with_dom_watch_flag(w.active_flag());
+    }
+    let installed_names: Vec<String> = apps
+        .search(None, 200)
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
+    voice.corrector().set_installed_apps(installed_names);
+    let speech_corrector = voice.corrector().clone();
+    harness = harness.with_context_sync(move |title, labels| {
+        speech_corrector.set_visible_labels(title, labels);
+    });
+
+    // Pre-warm active ACP provider + standby configured session in background for 0ms first-turn setup!
+    let warm_cfg = cfg.read().clone();
+    let providers_warm = providers.for_account(warm_cfg.account_id(&warm_cfg.provider));
+    let warm_prompt =
+        buadive_agent::build_turn_system_prompt(&warm_cfg, &warm_cfg.model, warm_cfg.reasoning_effort);
+    rt.spawn(async move {
+        if let Err(e) = providers_warm
+            .warm_up_session(
+                warm_cfg.provider.clone(),
+                &warm_cfg.model,
+                warm_cfg.reasoning_effort,
+                &warm_prompt,
+            )
+            .await
+        {
+            tracing::warn!("Background warm-up for {:?} skipped: {e:#}", warm_cfg.provider);
+        } else {
+            tracing::info!(
+                "Persistent warm session ready for {:?} ({})",
+                warm_cfg.provider,
+                warm_cfg.model
+            );
+        }
+    });
+
+    // Quiet background network health probe (every 30s when enabled) so weak/offline internet
+    // surfaces proactively in Dynamic Notch and Companion App and clears automatically on recovery.
+    // An idle app connects to nothing: only a task, listening or a warning on screen needs the probe.
+    let net_harness = harness.clone();
+    let net_voice = voice.clone();
+    let net_cfg = Arc::clone(&cfg);
+    rt.spawn(async move {
+        let mut next_probe = tokio::time::Instant::now();
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let status = net_harness.status();
+            let needed = status.running || net_voice.is_listening() || status.network_badge.is_some();
+            if !needed || tokio::time::Instant::now() < next_probe {
+                continue;
+            }
+            let mut interval = 30;
+            let snapshot_cfg = net_cfg.read().clone();
+            if snapshot_cfg.network_health_monitoring {
+                let snap = net_harness.refresh_network_status(&snapshot_cfg, false).await;
+                if snap.is_offline() { interval = 5; }
+                if snap.notch_badge() != status.network_badge { notch::wake(); }
+            }
+            next_probe = tokio::time::Instant::now() + Duration::from_secs(interval);
+        }
+    });
+
+    // One receiver owns both dispatch and steering. Always stay in ONE single continuous session
+    // across mute/unmute, Stop/Cancel, >90s idle gaps, or model switches so context is NEVER lost
+    // and Recent never splits one session into multiple chats (unless user clicks "New").
+    let mut events = hub.subscribe();
+    let runner = harness.clone();
+    let settings = Arc::clone(&cfg);
+    let new_session_signal = Arc::new(AtomicBool::new(false));
+    let new_session_bg = Arc::clone(&new_session_signal);
+    rt.spawn(async move {
+        let mut active_session: Option<buadive_agent::AgentRunOutcome> = None;
+        loop {
+            let ev = match events.recv().await {
+                Ok(ev) if ev.signal == SteerSignal::PrepareSession => {
+                    if !runner.status().running {
+                        let prep_runner = runner.clone();
+                        let prep_cfg = settings.read().clone();
+                        tokio::spawn(async move {
+                            prep_runner.prepare_for_activation(&prep_cfg).await;
+                        });
+                    }
+                    continue;
+                }
+                Ok(ev) if ev.signal == SteerSignal::UtteranceEnd || !ev.text_changed => continue,
+                Ok(ev) if ev.is_user_intent() => ev,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                _ => continue,
+            };
+            if runner.status().running { continue; }
+            if new_session_bg.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                active_session = None;
+            }
+            notch::wake();
+            let config = settings.read().clone();
+            match runner.run_with_events(ev, config, None, active_session.as_ref(), &mut events).await {
+                Ok(outcome) => {
+                    active_session = Some(outcome);
+                    notch::wake();
+                }
+                Err(e) => {
+                    runner.set_status_text(format!("Error: {e:#}"));
+                    notch::wake();
+                }
+            }
+        }
+    });
+
+    let open_companion = Arc::new(AtomicBool::new(false));
+    let quit = Arc::new(AtomicBool::new(false));
+    let notch_shared = Arc::new(notch::NotchShared {
+        harness: harness.clone(),
+        voice: voice.clone(),
+        hub: hub.clone(),
+        config: Arc::clone(&cfg),
+        open_companion: Arc::clone(&open_companion),
+        quit: Arc::clone(&quit),
+    });
+    app_control::spawn(&rt, &hub, voice.clone(), Arc::clone(&cfg), Arc::clone(&open_companion));
+    notch::spawn_dynamic_notch(notch_shared)?;
+
+    let deps = Arc::new(companion::AppDeps {
+        harness,
+        voice: voice.clone(),
+        hub,
+        config: cfg,
+        runtime: rt.handle().clone(),
+        open_companion_signal: open_companion,
+        quit_signal: quit,
+        instance: Arc::clone(&instance),
+        new_session_signal,
+        start_in_background,
+    });
+
+    companion::run_rune_companion(deps);
+    tracing::info!("Companion exited cleanly; running shutdown and pending update finish");
+
+    notch::release_shortcut();
+    instance.release();
+    voice.shutdown();
+    let _ = rt.block_on(async {
+        tokio::time::timeout(Duration::from_secs(3), providers.shutdown_all()).await
+    });
+    rt.shutdown_timeout(Duration::from_secs(1));
+    let result = updates::finish();
+    if let Err(e) = &result {
+        tracing::error!("Update finish failed: {e:#}");
+        package::report_error(e);
+    }
+    result
+}
+
+/// Applies `--provider`, `--model` and `--effort`. An unknown name is an error, so a run never uses
+/// something else than what was asked for.
+fn with_overrides(
+    mut cfg: AppConfig,
+    provider: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Result<AppConfig> {
+    if let Some(name) = provider {
+        cfg.provider = ProviderKind::from_id(&name).filter(ProviderKind::is_offered).with_context(|| {
+            let known: Vec<_> = ProviderKind::all().iter().map(ProviderKind::id).collect();
+            format!("Unknown provider '{name}'. Supported: {}", known.join(", "))
+        })?;
+    }
+    if let Some(model) = model {
+        cfg.model = model;
+    }
+    if let Some(name) = effort {
+        cfg.reasoning_effort = ReasoningEffort::from_str_loose(&name)
+            .with_context(|| format!("Unknown effort '{name}'. Supported: low, medium, high, xhigh"))?;
+    }
+    Ok(cfg)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_cli_task(
+    goal: String,
+    provider: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+    no_cursor: bool,
+    steer_after: Option<String>,
+    steer_delay_ms: u64,
+    trace_out: Option<String>,
+) -> Result<()> {
+    let mut cfg = with_overrides(AppConfig::load(), provider, model, effort)?;
+    if no_cursor {
+        cfg.animate_cursor = false;
+    }
+
+    let hub = SteeringHub::new();
+    let traces = TraceStore::new();
+    let uia = UiaEngine::start()?;
+    let apps = AppCatalog::new_indexed();
+    let cursor = if cfg.animate_cursor {
+        CursorAnimator::start(hub.clone(), cfg.human_override_enabled).ok()
+    } else {
+        None
+    };
+    let providers = ProviderEngine::new();
+    let mut executor = ToolExecutor::new(uia.clone(), cursor, apps);
+    let watcher = UiaEventWatcher::start(
+        uia,
+        hub.clone(),
+        cfg.dom_debounce_ms,
+        tokio::runtime::Handle::current(),
+    )
+    .ok();
+    if let Some(ref w) = watcher {
+        executor = executor.with_uia_signal(w.change_signal());
+        w.set_task_active(true);
+    }
+    let harness = AgentHarness::new(providers.clone(), executor, traces.clone(), hub.clone())
+        .with_confirm_handler(ask_person(None, hub.clone()));
+
+    let mut events = hub.subscribe();
+    let initial_event = if let Some(extra_steer) = steer_after {
+        let hub_s = hub.clone();
+        let initial_goal = goal.clone();
+        let session = 1u64;
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(steer_delay_ms)).await;
+            let full = if extra_steer
+                .trim()
+                .to_ascii_lowercase()
+                .starts_with(&initial_goal.trim().to_ascii_lowercase())
+            {
+                extra_steer.trim().to_string()
+            } else {
+                format!("{} {}", initial_goal.trim(), extra_steer.trim())
+            };
+            let words = full.split_whitespace().count();
+            println!(">>> [SIMULATED 3-WORD MID-FLIGHT STEER @ {}ms]: \"{}\"", steer_delay_ms, full);
+            hub_s.send(SteerEvent::voice_final(full, words).in_session(session).in_utterance(1));
+        });
+        let wc = goal.split_whitespace().count();
+        SteerEvent::voice_partial(&goal, &goal, wc).in_session(1).in_utterance(1)
+    } else {
+        let wc = goal.split_whitespace().count();
+        SteerEvent::text_final(&goal, wc)
+    };
+
+    println!(
+        "=== Titan Run ===\nProvider: {} | Model: {} ({})\nGoal: {}\n",
+        cfg.provider.display_name(),
+        cfg.model,
+        cfg.reasoning_effort.label(),
+        goal
+    );
+
+    let outcome = harness
+        .run_with_events(initial_event, cfg, None, None, &mut events)
+        .await?;
+    drop(watcher);
+
+    if let Some(run) = traces.get_run(&outcome.run_id) {
+        let md = run.to_markdown();
+        println!("{}", md);
+        if let Some(path) = trace_out {
+            std::fs::write(&path, &md)?;
+            println!("Saved trace to {}", path);
+        }
+    }
+
+    providers.shutdown_all().await;
+    anyhow::ensure!(outcome.success, "{}", outcome.summary);
+    Ok(())
+}
+
+async fn run_uia_dump(max_nodes: usize) -> Result<()> {
+    let uia = UiaEngine::start()?;
+    let snap = uia.snapshot_foreground(max_nodes).await?;
+    let compact = snap.to_compact_prompt(max_nodes);
+    let est_tokens = (compact.len() as f32 / 4.0).ceil() as usize;
+    println!("{}", compact);
+    println!(
+        "--- Summary: {} chars (~{} tokens), {} nodes, captured in {}ms ---",
+        compact.len(),
+        est_tokens,
+        snap.nodes.len(),
+        snap.captured_ms
+    );
+    Ok(())
+}
+
+async fn run_providers_probe(discover: bool) -> Result<()> {
+    println!("Probing BYOS subscription CLIs (live_discover={})...", discover);
+    let list = probe_all_providers(discover).await;
+    for p in list {
+        println!(
+            "- {:22} | installed={:<5} | signed_in={:?} | protocol={:<18} | models={:<2} ({}) | {}",
+            p.label,
+            p.installed,
+            p.signed_in,
+            p.protocol,
+            p.models.len(),
+            p.source,
+            p.executable_path.as_deref().unwrap_or(&p.login_command)
+        );
+        if discover && p.installed {
+            let preview: Vec<&str> = p.models.iter().take(6).map(|m| m.id.as_str()).collect();
+            println!("    sample models: {}", preview.join(", "));
+        }
+    }
+    Ok(())
+}
+
+fn run_test_stt(wav_path: Option<String>, model_override: Option<String>) -> Result<()> {
+    let mut cfg = AppConfig::load();
+    if let Some(m) = model_override {
+        cfg.voice.stt_model_path = m;
+    }
+    println!("Loading transcribe.cpp: {}", cfg.voice.transcribe_dll_path);
+    println!("Loading STT model:      {}", cfg.voice.stt_model_path);
+    let started = std::time::Instant::now();
+    let mut eng = TranscribeEngine::load_for_voice(&cfg.voice)?;
+    println!(
+        "Loaded {} (transcribe.cpp {}) in {}ms! ABI verified OK.",
+        eng.model_label(),
+        eng.version(),
+        started.elapsed().as_millis()
+    );
+
+    if let Some(path) = wav_path {
+        let (samples_16k, orig_rate, channels) = load_pcm16_wav_resampled(&path)?;
+        println!(
+            "Streaming WAV '{}' ({}Hz {}ch -> {} samples @ 16kHz, {:.2}s) in 32ms (512-sample) chunks...",
+            path,
+            orig_rate,
+            channels,
+            samples_16k.len(),
+            samples_16k.len() as f32 / 16000.0
+        );
+        let mut steerer = buadive_voice::IncrementalWordSteerer::new(cfg.voice.steer_word_stride);
+        let mut vad = buadive_voice::VadEngine::load_or_fallback(
+            Path::new(&cfg.voice.vad_model_path),
+            cfg.voice.vad_silence_ms,
+            32,
+        );
+        println!("VAD engine: {}", vad.label());
+        let mut stream_started = false;
+        let mut pre_speech: std::collections::VecDeque<Vec<f32>> = std::collections::VecDeque::new();
+        let t0 = std::time::Instant::now();
+        let mut last = String::new();
+        for (idx, chunk) in samples_16k.chunks(512).enumerate() {
+            if chunk.len() < 512 {
+                break;
+            }
+            let (voiced, _rms, prob, ended) = vad.process(chunk);
+            if !stream_started {
+                if voiced {
+                    println!("  [@{:>4}ms audio] Silero VAD onset (prob={:.3})", (idx + 1) * 32, prob);
+                    eng.begin_stream()?;
+                    stream_started = true;
+                    let mut lead = Vec::new();
+                    while let Some(f) = pre_speech.pop_front() {
+                        lead.extend_from_slice(&f);
+                    }
+                    if !lead.is_empty() {
+                        let _ = eng.feed_voiced(&lead, true);
+                    }
+                } else {
+                    if pre_speech.len() >= 12 {
+                        pre_speech.pop_front();
+                    }
+                    pre_speech.push_back(chunk.to_vec());
+                    continue;
+                }
+            }
+            let text = eng.feed_voiced(chunk, voiced)?;
+            if !text.is_empty() && text != last {
+                let audio_ms = (idx + 1) * 32;
+                println!("  [@{:>4}ms audio] partial: \"{}\"", audio_ms, text);
+                while let buadive_voice::SteerDecision::EmitPartial {
+                    full,
+                    delta,
+                    word_count,
+                    is_initial,
+                } = steerer.on_partial(&text, false)
+                {
+                    println!(
+                        "  >>> [3-WORD STEER {} | {} words]: full=\"{}\" | new=\"{}\"",
+                        if is_initial { "START" } else { "UPDATE" },
+                        word_count,
+                        full,
+                        delta
+                    );
+                }
+                last = text;
+            }
+            if ended {
+                println!("  [@{:>4}ms audio] Silero VAD end-of-speech!", (idx + 1) * 32);
+                break;
+            }
+        }
+        let final_txt = if stream_started {
+            eng.finalize()?
+        } else {
+            String::new()
+        };
+        let chosen = if final_txt.trim().is_empty() {
+            last
+        } else {
+            final_txt
+        };
+        let dec = steerer.on_final(&chosen);
+        println!(
+            "Finalized in {}ms wall-clock | FINAL: \"{}\" | STEER: {:?}",
+            t0.elapsed().as_millis(),
+            chosen,
+            dec
+        );
+        return Ok(());
+    }
+
+    eng.begin_stream()?;
+    let silence = vec![0.0f32; 1600]; // 100ms @ 16kHz
+    let t1 = std::time::Instant::now();
+    let partial = eng.feed(&silence)?;
+    let feed_ms = t1.elapsed().as_millis();
+    let final_txt = eng.finalize()?;
+    println!(
+        "Streaming feed(100ms PCM) succeeded in {}ms | partial={:?} | final={:?}",
+        feed_ms, partial, final_txt
+    );
+    Ok(())
+}
+
+/// Minimal RIFF/WAVE PCM16 loader piped through our exact `Resampler16k` (simulating 10ms WASAPI callbacks).
+fn load_pcm16_wav_resampled(path: &str) -> Result<(Vec<f32>, u32, usize)> {
+    let data = std::fs::read(path)?;
+    if data.len() < 44 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
+        anyhow::bail!("not a valid RIFF/WAVE file: {}", path);
+    }
+    let mut pos = 12usize;
+    let mut sample_rate = 16000u32;
+    let mut channels = 1usize;
+    let mut bits_per_sample = 16u16;
+    let mut pcm_bytes: &[u8] = &[];
+    while pos + 8 <= data.len() {
+        let id = &data[pos..pos + 4];
+        let size = u32::from_le_bytes(data[pos + 4..pos + 8].try_into()?) as usize;
+        pos += 8;
+        if pos + size > data.len() {
+            break;
+        }
+        if id == b"fmt " && size >= 16 {
+            channels = u16::from_le_bytes(data[pos + 2..pos + 4].try_into()?) as usize;
+            sample_rate = u32::from_le_bytes(data[pos + 4..pos + 8].try_into()?);
+            bits_per_sample = u16::from_le_bytes(data[pos + 14..pos + 16].try_into()?);
+        } else if id == b"data" {
+            pcm_bytes = &data[pos..pos + size];
+            break;
+        }
+        pos += size + (size % 2);
+    }
+    if bits_per_sample != 16 || pcm_bytes.is_empty() {
+        anyhow::bail!("expected 16-bit PCM WAV (got {} bits)", bits_per_sample);
+    }
+    let floats: Vec<f32> = pcm_bytes
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0)
+        .collect();
+    let mut resampler = buadive_voice::Resampler16k::new(sample_rate, channels);
+    let callback_elems = ((sample_rate as usize / 100) * channels).max(channels);
+    let mut out = Vec::new();
+    for chunk in floats.chunks(callback_elems) {
+        out.extend(resampler.push_interleaved(chunk));
+    }
+    Ok((out, sample_rate, channels))
+}
+
+async fn run_test_suite(
+    mode: String,
+    provider: Option<String>,
+    model: Option<String>,
+    effort: Option<String>,
+) -> Result<()> {
+    let cfg = with_overrides(AppConfig::load(), provider, model, effort)?;
+    let hub = SteeringHub::new();
+    let traces = TraceStore::new();
+    let uia = UiaEngine::start()?;
+    let apps = AppCatalog::new_indexed();
+    let cursor = CursorAnimator::start(hub.clone(), false).ok();
+    let providers = ProviderEngine::new();
+    let executor = ToolExecutor::new(uia, cursor, apps);
+    let harness = AgentHarness::new(providers.clone(), executor, traces, hub.clone())
+        .with_confirm_handler(ask_person(None, hub));
+
+    let mut results = Vec::new();
+    if matches!(mode.as_str(), "native" | "sandbox" | "all") {
+        results.extend(run_sandbox_deterministic_tests(&harness, &cfg).await);
+    }
+    if mode == "sandbox" || mode == "all" {
+        results.push(
+            run_test_case(
+                &harness,
+                &cfg,
+                "Sandbox Agent End-to-End",
+                "In the BUADive Sandbox Target window, type 'BUADive' into the edit box, click Submit Query, toggle Enable Turbo, and click Increment Counter, then call done.",
+                TestMode::Sandbox,
+            )
+            .await,
+        );
+    }
+    if mode == "live" || mode == "all" {
+        results.push(
+            run_test_case(
+                &harness,
+                &cfg,
+                "Live Calculator 12 + 34",
+                "Open Calculator and compute 12 + 34, then report the result.",
+                TestMode::Live,
+            )
+            .await,
+        );
+    }
+
+    println!("\n=== Titan Test Suite Report ({}) ===", cfg.model);
+    let mut all_ok = true;
+    for r in &results {
+        if !r.passed {
+            all_ok = false;
+        }
+        println!(
+            "[{}] {} | {:?} | {} steps | {} ms | {}",
+            if r.passed { "PASS" } else { "FAIL" },
+            r.name,
+            r.mode,
+            r.steps,
+            r.duration_ms,
+            r.details
+        );
+    }
+    providers.shutdown_all().await;
+    if !all_ok {
+        anyhow::bail!("One or more test suite cases failed");
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unknown_provider_or_effort_is_an_error() {
+        let with = |provider: Option<&str>, effort: Option<&str>| {
+            with_overrides(AppConfig::default(), provider.map(Into::into), None, effort.map(Into::into))
+        };
+        assert_eq!(with(Some("claude"), Some("low")).unwrap().reasoning_effort, ReasoningEffort::Low);
+        assert_eq!(with(None, None).unwrap().provider, AppConfig::default().provider);
+        for other in ["codx", "codex", ""] {
+            assert!(with(Some(other), None).is_err(), "{other}");
+        }
+        assert!(with(None, Some("hihg")).is_err());
+    }
+}
