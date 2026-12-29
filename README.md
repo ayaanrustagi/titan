@@ -8,7 +8,28 @@
 
 **[Download Titan for Mac](https://github.com/ayaanrustagi/titan/releases/latest/download/Titan.dmg)**
 
+<img src="docs/images/home.jpg" width="820" alt="Titan's main window: the helmet logo on a colored sound wave, with the words What can I do for you?">
+
 </div>
+
+## What it looks like
+
+Titan lives in the notch. It shows what it hears, then what it is doing.
+
+<p>
+<img src="docs/images/notch-listening.jpg" width="49%" alt="The notch while you speak, showing the words draw a house with a red">
+<img src="docs/images/notch-working.jpg" width="49%" alt="The notch while Titan works, showing the step Drawing the roof and windows">
+</p>
+
+It asks before it sends something for you.
+
+<img src="docs/images/approval.jpg" width="560" alt="A question from Titan before it types a message to Ann, with the buttons Allow All Until I Quit, Don't Allow and Allow">
+
+The window shows a task step by step.
+
+<img src="docs/images/task.jpg" width="820" alt="A finished task: open youtube and go to mrbeast, done in 6.4 seconds">
+
+<sub>Drawn by Titan itself with sample tasks.</sub>
 
 ## Install it on a Mac
 
