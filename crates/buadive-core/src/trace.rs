@@ -748,11 +748,53 @@ impl TraceStore {
     pub fn get_run(&self, run_id: &str) -> Option<RunTrace> {
         self.inner.read().iter().rev().find(|r| r.run_id == run_id).cloned()
     }
+
+    /// Records how the last command ended, unless an event already says so. People read the events,
+    /// so a question or a refusal that is only in the summary would never reach them.
+    pub fn note_ending(&self, run_id: &str, step: usize, is_cancelled: bool, summary: &str, ms: u64) {
+        let is_told = self.get_run(run_id).is_none_or(|run| {
+            run.events.iter().rev()
+                .take_while(|e| !matches!(e.kind, TraceEventKind::RunStarted | TraceEventKind::WordSteer))
+                .any(|e| e.content == summary && matches!(e.kind,
+                    TraceEventKind::RunCompleted | TraceEventKind::RunCancelled | TraceEventKind::Error))
+        });
+        if is_told || summary.trim().is_empty() {
+            return;
+        }
+        let kind = if is_cancelled { TraceEventKind::RunCancelled } else { TraceEventKind::RunCompleted };
+        self.push_event(run_id, TraceEvent::new(step, kind, "Ended", summary).with_duration(ms));
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_command_leaves_one_event_that_says_how_it_ended() {
+        let store = TraceStore::new();
+        let id = store.start_run(RunTrace::new("send it", "test", "model", "low"));
+        let last = || store.latest_run().unwrap().events.last().map(|e| (e.kind.clone(), e.content.clone())).unwrap();
+        let count = || store.latest_run().unwrap().events.len();
+
+        store.push_event(&id, TraceEvent::new(0, TraceEventKind::RunStarted, "Command", "send it"));
+        store.push_event(&id, TraceEvent::new(1, TraceEventKind::LocalDecision, "Action not approved", "Not sent."));
+        store.note_ending(&id, 1, false, "Not sent.", 5);
+        assert_eq!(last(), (TraceEventKind::RunCompleted, "Not sent.".to_string()));
+        store.note_ending(&id, 1, false, "Not sent.", 5);
+        assert_eq!(count(), 3, "once is enough");
+
+        // The same words after a new command belong to that command.
+        store.push_event(&id, TraceEvent::new(2, TraceEventKind::RunStarted, "Command", "send it"));
+        store.note_ending(&id, 2, true, "Not sent.", 5);
+        assert_eq!(last(), (TraceEventKind::RunCancelled, "Not sent.".to_string()));
+
+        store.push_event(&id, TraceEvent::new(3, TraceEventKind::RunStarted, "Command", "again"));
+        store.push_event(&id, TraceEvent::new(3, TraceEventKind::Error, "Provider limit", "Limit reached."));
+        store.note_ending(&id, 3, false, "Limit reached.", 5);
+        store.note_ending(&id, 3, false, "  ", 5);
+        assert_eq!(last().0, TraceEventKind::Error);
+    }
 
     #[test]
     fn four_phrases_share_one_trace_and_keep_their_steps() {

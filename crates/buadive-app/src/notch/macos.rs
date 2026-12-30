@@ -1,7 +1,11 @@
 //! The Mac notch. This side decides what it says; `macos/Island*.swift` draws and moves it.
 use super::*;
+#[path = "neighbour.rs"]
+mod neighbour;
 use crate::companion::CompanionState;
 use buadive_cursor::panel::{note_panel, on_main};
+use buadive_uia::Rect;
+use neighbour::Neighbour;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{NSEvent, NSScreen};
@@ -21,6 +25,17 @@ const TICK: Duration = Duration::from_millis(33);
 // display reconfiguration, menu bar changes and single-display desktops.
 const POINTER_CHECK: Duration = Duration::from_millis(100);
 const IDLE_CHECK: Duration = Duration::from_millis(1500);
+
+/// How long the tick stays when the user can see for themself what was done.
+const GLANCE: Duration = Duration::from_millis(1600);
+/// An answer stays while the pointer is on it, and this long after.
+const LINGER: Duration = Duration::from_millis(900);
+/// But not for ever, because the pointer may just have been left there. The window keeps the answer.
+const LONGEST: Duration = Duration::from_secs(20);
+/// What fits on the card.
+const CARD_CHARS: usize = 130;
+/// His own window is in front, where the same things can be read.
+static IS_IN_WINDOW: AtomicBool = AtomicBool::new(false);
 const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba"));
 const LOGO_SIDE: u32 = 256;
 static FOLLOW_BOUNDS: Mutex<Option<NSRect>> = Mutex::new(None);
@@ -38,6 +53,10 @@ mod island {
         pub fn bua_notch_show(json: *const c_char) -> bool;
         pub fn bua_notch_hide();
         pub fn bua_notch_hear(bands: *const f32, count: i32);
+        /// Takes effect with the next `bua_notch_place`. A `bottom` of zero means that nobody is there.
+        pub fn bua_notch_beside(left: f64, right: f64, bottom: f64, room: f64, row: f64, floor: f64);
+        /// Defined in macos/WindowBridge.swift.
+        pub fn bua_window_in_front() -> bool;
         pub fn bua_notch_place(x: f64, top: f64, width: f64, housing_w: f64, housing_h: f64, floating: bool, inset: f64);
         pub fn bua_notch_picture(
             json: *const c_char, path: *const c_char,
@@ -55,6 +74,8 @@ enum Input {
     Stop,
     HideReply,
     Pointer(bool),
+    /// Another app's island grew, shrank, came or went.
+    Neighbour,
 }
 
 impl Input {
@@ -175,6 +196,39 @@ struct Look {
     wave: Option<[f32; 16]>,
 }
 
+/// The last answer, if it is still on the notch. `true` for one that only needs the tick.
+fn answer(st: &NotchWindowState, live: &LiveStatus) -> Option<bool> {
+    (!live.running && is_compact_output_visible(&live.output_text, live.output_updated_at, st.dismissed_output_at))
+        .then_some(live.output_quiet)
+}
+
+pub(super) fn is_showing_answer() -> bool {
+    state_slot().lock().as_ref().is_some_and(|st| answer(st, &live_status(st)).is_some())
+}
+
+/// Whether an answer of this age was on the screen for long enough. `watched` is the time since the
+/// pointer was on it.
+fn is_read(text: &str, is_quiet: bool, age: Duration, watched: Option<Duration>) -> bool {
+    let shown = text.trim().chars().count().min(CARD_CHARS) as u64;
+    let enough = match text.trim_end() {
+        _ if is_quiet => GLANCE,
+        // He is waiting for a reply.
+        text if text.ends_with('?') => LONGEST,
+        _ => Duration::from_millis(2500 + shown * 35),
+    };
+    age >= LONGEST || age >= enough && watched.is_none_or(|ago| ago >= LINGER)
+}
+
+/// Puts the last answer away once it has been read. Nobody has to close it.
+fn put_away(st: &mut NotchWindowState) {
+    let live = live_status(st);
+    let (Some(is_quiet), Some(at)) = (answer(st, &live), live.output_updated_at) else { return };
+    let watched = if st.tracking_mouse { Some(Duration::ZERO) } else { st.pointer_left.map(|left| left.elapsed()) };
+    if IS_IN_WINDOW.load(Ordering::Acquire) || is_read(&live.output_text, is_quiet, at.elapsed(), watched) {
+        st.dismissed_output_at = Some(at);
+    }
+}
+
 /// Works out what the notch should say right now.
 fn look(st: &NotchWindowState) -> Result<Look> {
     let config = st.shared.config.read().clone();
@@ -184,16 +238,11 @@ fn look(st: &NotchWindowState) -> Result<Look> {
     let starting = st.shared.harness.providers.startup_status_for(&config.provider);
     let booting = starting.is_some() || live.activity == Activity::StartingCli;
     let starting = starting.or_else(|| voice.reloading.then(|| "Loading speech model…".to_string()));
-    let reply_visible =
-        is_compact_output_visible(&live.output_text, live.output_updated_at, st.dismissed_output_at);
-    let reply_fresh = live.output_updated_at.is_some_and(|at| {
-        st.dismissed_output_at != Some(at)
-            && !live.output_text.trim().is_empty()
-            && at.elapsed() < Duration::from_secs(OUTPUT_HOLD_SECS)
-    });
-    let prefers_compact = config.notch_mode == NotchMode::Compact;
-    let reply_active = if prefers_compact { reply_visible } else { reply_fresh };
-    let compact = is_effective_compact(st, live.running, listening, reply_active, booting);
+    let answer = answer(st, &live);
+    // The larger view would only cover what his own window already shows.
+    let compact = IS_IN_WINDOW.load(Ordering::Acquire)
+        || (answer.is_some() && !listening)
+        || is_effective_compact(st, live.running, listening, answer.is_some(), booting);
     let announce = st.mic_until.is_some_and(|end| Instant::now() < end);
     let stopping = st.stop_flash_until.is_some_and(|end| Instant::now() < end);
     let speech = resolve_speech_text(&voice, &live, st.stop_flash_until);
@@ -214,7 +263,7 @@ fn look(st: &NotchWindowState) -> Result<Look> {
         tools: &live.tool_text,
         tool_history: &live.tool_history,
         output: &live.output_text,
-        show_compact_output: compact && reply_visible && !live.running,
+        show_compact_output: answer == Some(false),
         partial: voice.partial_transcript.trim(),
         network_badge: live.offline_retry.as_deref().or(live.network_badge.as_deref()),
         cli_startup: starting.as_deref(),
@@ -228,11 +277,11 @@ fn look(st: &NotchWindowState) -> Result<Look> {
         running: live.running,
         listening,
     };
-    let open = announce || listening || live.running || reply_active || booting;
+    let open = announce || listening || live.running || answer.is_some() || booting;
     Ok(Look {
         scene: scene_json(&rows, open, announce)?,
         open,
-        busy: announce || listening || live.running || booting || stopping || (!prefers_compact && reply_fresh),
+        busy: announce || listening || live.running || booting || stopping || answer.is_some(),
         hidden: config.hide_notch,
         floating: config.floating_notch,
         wave: listening.then_some(st.wave),
@@ -245,6 +294,7 @@ fn show(look: Look) {
         hide();
         return;
     }
+    neighbour::need(true);
     let changed = {
         let mut shown = SHOWN.lock();
         let changed = shown.as_deref() != Some(look.scene.as_str());
@@ -259,6 +309,7 @@ fn show(look: Look) {
         place(mtm, floating);
         // SAFETY: on the main thread, and both pointers outlive the calls.
         unsafe {
+            IS_IN_WINDOW.store(island::bua_window_in_front(), Ordering::Release);
             if changed && !island::bua_notch_show(json.as_ptr()) {
                 SHOWN.lock().take();
                 tracing::warn!("The notch could not show its state");
@@ -275,6 +326,7 @@ pub(super) fn render_and_present(_: Window) {
         let mut guard = state_slot().lock();
         let Some(st) = guard.as_mut() else { return };
         st.painted = Instant::now();
+        put_away(st);
         look(st).inspect(|look| st.expanded = look.open)
     };
     match look {
@@ -312,6 +364,7 @@ fn tick() {
 
 /// Takes the notch off the screen. The next change shows it again.
 fn hide() {
+    neighbour::need(false);
     *FOLLOW_BOUNDS.lock() = None;
     if SHOWN.lock().take().is_some() {
         // SAFETY: on the main thread.
@@ -379,6 +432,7 @@ pub(super) fn run_notch_window(shared: Arc<NotchShared>) -> Result<()> {
     INPUT.set(tx).map_err(|_| anyhow!("The notch is already running"))?;
     let (open_companion, quit) = (Arc::clone(&shared.open_companion), Arc::clone(&shared.quit));
     on_main(move |_| create(open_companion, quit));
+    neighbour::watch(|| send(Input::Neighbour));
     wake();
 
     let mut next_frame = Instant::now();
@@ -429,9 +483,11 @@ fn handle(input: Input) {
         Input::Press => body_pressed(Window),
         Input::Stop => stop_pressed(Window),
         Input::HideReply => hide_output(Window),
+        Input::Neighbour => render_and_present(Window),
         Input::Pointer(inside) => {
             if let Some(st) = state_slot().lock().as_mut() {
                 st.tracking_mouse = inside;
+                st.pointer_left = (!inside).then(Instant::now);
             }
         }
     }
@@ -449,8 +505,26 @@ fn place(mtm: MainThreadMarker, floating: bool) {
     let housing = housing_width(bounds, screen.auxiliaryTopLeftArea(), screen.auxiliaryTopRightArea());
     let inset = floating_inset(bounds, screen.visibleFrame(), camera);
     let top = bounds.origin.y + bounds.size.height;
+    let main = NSScreen::screens(mtm).firstObject().map_or(top, |main| main.frame().size.height);
+    let other = neighbour::on(from_top(bounds, main), (housing, camera));
+    let Neighbour { left, right, bottom, room } = other.unwrap_or_default();
+    let floating = floating || other.is_some();
     // SAFETY: on the main thread.
-    unsafe { island::bua_notch_place(bounds.origin.x, top, bounds.size.width, housing, camera, floating, inset) };
+    unsafe {
+        island::bua_notch_beside(left, right, bottom, room, inset - f64::from(FLOATING_GAP), bounds.size.height);
+        island::bua_notch_place(bounds.origin.x, top, bounds.size.width, housing, camera, floating, inset);
+    }
+}
+
+/// AppKit counts from the bottom of the main screen, and the list of windows from its top.
+fn from_top(rect: NSRect, main_height: f64) -> Rect {
+    let top = main_height - rect.origin.y - rect.size.height;
+    Rect {
+        left: rect.origin.x.round() as i32,
+        top: top.round() as i32,
+        right: (rect.origin.x + rect.size.width).round() as i32,
+        bottom: (top + rect.size.height).round() as i32,
+    }
 }
 
 /// The camera housing is what the two free areas beside it leave over.
@@ -540,11 +614,12 @@ pub fn preview(path: &str) -> Result<()> {
         ("detailed-acting", NotchRows { compact: false, activity: Activity::Acting, flash: Some(("Drawing the house", 1.)), ..base }),
     ];
     let stem = path.trim_end_matches(".png");
-    let draw = |rows: &NotchRows, awake: bool, floating: bool, file: &str| -> Result<()> {
+    let draw = |rows: &NotchRows, awake: bool, floating: bool, other: Neighbour, file: &str| -> Result<()> {
         let json = CString::new(scene_json(rows, awake, false)?)?;
         let (file, housing) = (CString::new(file)?, if floating { (0., 0.) } else { (179., 32.) });
         // SAFETY: `snap` runs on the main thread, and every pointer outlives the call.
         let drawn = unsafe {
+            island::bua_notch_beside(other.left, other.right, other.bottom, other.room, 32., 956.);
             island::bua_notch_picture(
                 json.as_ptr(), file.as_ptr(), housing.0, housing.1, floating,
             )
@@ -552,12 +627,19 @@ pub fn preview(path: &str) -> Result<()> {
         anyhow::ensure!(drawn, "Could not draw the notch as {}", file.to_string_lossy());
         Ok(())
     };
+    let nobody = Neighbour::default();
+    // Vorssaint's island at rest, and with a page open.
+    let resting = Neighbour { left: -89.5, right: 89.5, bottom: 32., room: 260. };
+    let page = Neighbour { left: -180., right: 180., bottom: 260., room: 170. };
     for (name, rows) in &scenes {
-        draw(rows, *name != "idle", false, &format!("{stem}-{name}.png"))?;
-        draw(rows, *name != "idle", true, &format!("{stem}-{name}-floating.png"))?;
-        if *name == "detailed" { draw(rows, true, false, path)?; }
+        let awake = *name != "idle";
+        draw(rows, awake, false, nobody, &format!("{stem}-{name}.png"))?;
+        draw(rows, awake, true, nobody, &format!("{stem}-{name}-floating.png"))?;
+        draw(rows, awake, true, resting, &format!("{stem}-{name}-beside.png"))?;
+        draw(rows, awake, true, page, &format!("{stem}-{name}-beside-page.png"))?;
+        if *name == "detailed" { draw(rows, true, false, nobody, path)?; }
     }
-    println!("Saved {path} and {} notch pictures as {stem}-*.png", scenes.len() * 2);
+    println!("Saved {path} and {} notch pictures as {stem}-*.png", scenes.len() * 4);
     Ok(())
 }
 
@@ -587,6 +669,14 @@ mod tests {
     }
 
     #[test]
+    fn screens_are_counted_from_the_top_of_the_main_one() {
+        let rect = |x, y, w, h| NSRect::new(NSPoint::new(x, y), NSSize::new(w, h));
+        assert_eq!(from_top(rect(0., 0., 1470., 956.), 956.), Rect { left: 0, top: 0, right: 1470, bottom: 956 });
+        // One above it and to the left.
+        assert_eq!(from_top(rect(-1920., 956., 1920., 1080.), 956.), Rect { left: -1920, top: -1080, right: 0, bottom: 0 });
+    }
+
+    #[test]
     fn the_housing_is_the_gap_between_the_free_areas() {
         let screen = NSRect::new(NSPoint::new(0., 0.), NSSize::new(1470., 956.));
         let area = |x, w| NSRect::new(NSPoint::new(x, 924.), NSSize::new(w, 32.));
@@ -605,6 +695,28 @@ mod tests {
 
     fn scene(rows: &NotchRows<'_>, open: bool, announce: bool) -> serde_json::Value {
         serde_json::from_str(&scene_json(rows, open, announce).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn an_answer_goes_once_it_can_have_been_read() {
+        let secs = Duration::from_secs_f32;
+        let (short, long) = ("It is 14:08.", "word ".repeat(80));
+        assert!(!is_read(short, false, secs(2.8), None));
+        assert!(is_read(short, false, secs(3.), None));
+        assert!(!is_read(&long, false, secs(6.9), None));
+        assert!(is_read(&long, false, secs(7.1), None), "the rest of a long one is in the window");
+        assert!(is_read("Opened Music.", true, secs(1.6), None), "that can be seen anyway");
+        assert!(!is_read("Which Sam?", false, secs(19.), None), "he needs a reply");
+        assert!(is_read("Which Sam?", false, LONGEST, None));
+    }
+
+    #[test]
+    fn an_answer_waits_for_the_pointer_but_not_for_ever() {
+        let secs = Duration::from_secs_f32;
+        assert!(!is_read("Yes.", false, secs(9.), Some(Duration::ZERO)));
+        assert!(!is_read("Yes.", false, secs(9.), Some(secs(0.5))));
+        assert!(is_read("Yes.", false, secs(9.), Some(secs(1.))));
+        assert!(is_read("Yes.", false, LONGEST, Some(Duration::ZERO)));
     }
 
     #[test]

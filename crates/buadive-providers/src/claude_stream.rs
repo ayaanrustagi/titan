@@ -381,7 +381,7 @@ impl WarmClaudeClient {
     pub fn new(account: Option<uuid::Uuid>) -> Result<Self> {
         let cmd_name = command_for_provider(&ProviderKind::Claude);
         let exe = resolve_executable(cmd_name)
-            .ok_or_else(|| anyhow!("CLI '{}' not found in PATH", cmd_name))?;
+            .ok_or_else(|| anyhow!("Claude Code is not installed. Open Titan’s settings, then Account."))?;
         Ok(Self {
             exe,
             account,

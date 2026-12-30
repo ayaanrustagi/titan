@@ -30,6 +30,26 @@ pub fn package(kind: &ProviderKind) -> Option<&'static str> {
     buadive_providers::discovery::winget_package(command_for_provider(kind))
 }
 
+/// The install command from Claude Code's setup page. It shows no progress of its own.
+#[cfg(target_os = "macos")]
+const CLAUDE_INSTALLER: &str = "set -o pipefail; echo 'Installing Claude Code from claude.ai. This can take a few minutes.'; \
+    curl -fsSL https://claude.ai/install.sh | bash";
+
+/// True when the app can start the install itself, instead of only opening a guide.
+pub fn installs(kind: &ProviderKind) -> bool {
+    package(kind).is_some() || (cfg!(target_os = "macos") && *kind == ProviderKind::Claude)
+}
+
+/// Runs Anthropic's own installer in Terminal, where the user can read along and stop it.
+#[cfg(target_os = "macos")]
+async fn install_claude() -> Result<String> {
+    let env = account_env(&ProviderKind::Claude, None)?;
+    let finished = account_window("/bin/bash".into(), vec!["-c", CLAUDE_INSTALLER], env).await?;
+    ensure!(finished && resolve_executable(command_for_provider(&ProviderKind::Claude)).is_some(),
+        "The install did not finish. Try again, or install it yourself.");
+    Ok("Claude Code is installed. Now sign in with your Claude plan.".into())
+}
+
 fn guide(kind: &ProviderKind) -> Option<&'static str> {
     use ProviderKind::*;
     Some(match kind {
@@ -155,6 +175,8 @@ pub async fn setup(kind: &ProviderKind, installed: bool, id: Option<buadive_core
     ensure!(!logout || !shared_login(kind, id), "Claude Code manages this sign-in. Run `claude auth logout` in Terminal to end it.");
     let command = command_for_provider(kind);
     if !installed {
+        #[cfg(target_os = "macos")]
+        if *kind == ProviderKind::Claude { return install_claude().await; }
         if let Some(id) = package(kind) {
             install_package(id).await?;
             ensure!(
@@ -190,6 +212,9 @@ pub async fn setup(kind: &ProviderKind, installed: bool, id: Option<buadive_core
         }
     };
     let confirmed = signed_in(kind, &path, id).await;
+    // Claude Code also takes accounts that pay per use. This app only runs on a plan.
+    ensure!(*kind != ProviderKind::Claude || logout || !finished || confirmed != Some(false),
+        "That account has no paid Claude plan. Sign in with one that has Pro, Max or Team.");
     ensure!(confirmed.map_or(finished, |yes| yes != logout),
         "Account change unfinished. Try again or refresh models.");
     let label = match (logout, confirmed) {
@@ -247,8 +272,11 @@ fn account_script(path: &Path, args: &[&str], env: &HashMap<String, String>, sta
     changed.sort();
     let command: Vec<_> = std::iter::once(path.to_string_lossy().into_owned())
         .chain(args.iter().map(|a| a.to_string())).map(|a| quote(&a)).collect();
+    // A closing window can send more than one signal. Only the first counts, or the second would
+    // end the script before it has said how it went, and the app would wait for that in vain.
     format!(
-        "#!/bin/sh\nSTATUS={}\ntrap 'echo $? > \"$STATUS\"' EXIT\ntrap 'exit 1' HUP INT TERM\ncd \"$HOME\"\n\
+        "#!/bin/sh\nSTATUS={}\ntrap 'echo $? > \"$STATUS\"' EXIT\n\
+         trap 'trap \"\" HUP INT TERM; echo 1 > \"$STATUS\"; exit 1' HUP INT TERM\ncd \"$HOME\"\n\
          env -i HOME=\"$HOME\" USER=\"$USER\" LOGNAME=\"$LOGNAME\" SHELL=\"$SHELL\" TERM=\"$TERM\" \
          TMPDIR=\"$TMPDIR\" LANG=\"${{LANG:-en_US.UTF-8}}\" {} {}\n",
         quote(&status.to_string_lossy()), changed.join(" "), command.join(" "),
@@ -274,12 +302,44 @@ fn brew_install_disables_auto_update() {
 
 #[cfg(target_os = "macos")]
 #[test]
+fn the_app_installs_claude_code_itself() {
+    assert!(installs(&ProviderKind::Claude));
+    assert!(!installs(&ProviderKind::Kiro));
+}
+
+/// Runs the install line with a `curl` that never touches the network.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_claude_installer_runs_what_it_downloads_and_reports_failure() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("titan-install-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (curl, script, status, made) = (dir.join("curl"), dir.join("run"), dir.join("status"), dir.join("made"));
+    let env = HashMap::from([("PATH".to_string(), format!("{}:/usr/bin:/bin", dir.display()))]);
+    std::fs::write(&script, account_script(Path::new("/bin/bash"), &["-c", CLAUDE_INSTALLER], &env, &status)).unwrap();
+    let run = |answer: &str| {
+        std::fs::write(&curl, format!("#!/bin/sh\n{answer}\n")).unwrap();
+        std::fs::set_permissions(&curl, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::process::Command::new("/bin/sh").arg(&script).output().unwrap();
+        std::fs::read_to_string(&status).unwrap()
+    };
+    let asked = r#"[ "$*" = "-fsSL https://claude.ai/install.sh" ] || exit 9"#;
+    assert_eq!(run(&format!("{asked}\necho 'touch \"{}\"'", made.display())), "0\n");
+    assert!(made.is_file());
+    assert_eq!(run("exit 22"), "22\n", "a failed download is not a finished install");
+    assert_eq!(run("echo 'exit 5'"), "5\n");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(target_os = "macos")]
+#[test]
 fn account_script_passes_arguments_and_reports_the_exit_code() {
     let dir = std::env::temp_dir().join(format!("bua account's {}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let (script, status) = (dir.join("run"), dir.join("status"));
     let env = HashMap::from([("CODEX_HOME".to_string(), "/tmp/it's here".to_string())]);
-    for (test, code) in [("test \"$CODEX_HOME\" = \"/tmp/it's here\" && test -z \"$BUA_LEAK\"", "0\n"), ("exit 3", "3\n")] {
+    for (test, code) in [("test \"$CODEX_HOME\" = \"/tmp/it's here\" && test -z \"$BUA_LEAK\"", "0\n"), ("exit 3", "3\n"),
+        ("kill -HUP $PPID", "1\n"), ("kill -HUP $PPID; kill -INT $PPID; exit 0", "1\n")] {
         std::fs::write(&script, account_script(Path::new("/bin/sh"), &["-c", test], &env, &status)).unwrap();
         std::process::Command::new("/bin/sh").arg(&script).env("BUA_LEAK", "1").status().unwrap();
         assert_eq!(std::fs::read_to_string(&status).unwrap(), code);

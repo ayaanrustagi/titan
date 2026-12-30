@@ -5,6 +5,8 @@ mod native;
 mod native_state;
 #[cfg(target_os = "macos")]
 mod permissions;
+#[cfg(target_os = "macos")]
+mod plain;
 use buadive_agent::{
     run_sandbox_deterministic_tests, run_test_case, AgentHarness, LiveStatus, TestCaseResult,
     TestMode,
@@ -166,6 +168,8 @@ pub struct CompanionState {
     remove_confirm: bool,
     discovery_version: u64,
     connection_note: Option<String>,
+    /// One look at the sign-in is on its way.
+    rechecking: bool,
     installing: Option<u8>,
     setup_error: Option<String>,
     setup_page: Option<usize>,
@@ -231,6 +235,7 @@ impl CompanionState {
             remove_confirm: false,
             discovery_version: 0,
             connection_note: None,
+            rechecking: false,
             installing: None,
             setup_error: None,
             setup_page: (!welcome_marker().is_file()).then_some(0),
@@ -366,6 +371,7 @@ impl CompanionState {
             remove_confirm: false,
             discovery_version: 0,
             connection_note: None,
+            rechecking: false,
             installing: None,
             setup_error: None,
             setup_page: None,
@@ -570,6 +576,8 @@ impl CompanionState {
                 s.connecting = None;
                 s.logging_out = false;
                 s.providers = list;
+                // The sign-in can still be there from an earlier install.
+                let signed_in = s.providers.iter().any(|p| p.kind == kind && p.signed_in == Some(true));
                 if result.is_ok() && installed { s.reset_session(); }
                 if onboarding && result.is_ok() && s.setup_page.is_some() {
                     if s.providers.iter().any(|p| p.kind == kind && p.installed) {
@@ -577,7 +585,7 @@ impl CompanionState {
                     }
                 }
                 s.connection_note = match result {
-                    Ok(_) if installed && !logout => {
+                    Ok(_) if !logout && (installed || signed_in) => {
                         s.prewarm_selected_provider();
                         s.trigger_provider_discovery(true);
                         None
@@ -592,11 +600,14 @@ impl CompanionState {
     fn recheck_sign_in(&mut self) {
         let (Some(deps), Some(handle)) = (self.deps.clone(), self.app_handle.clone()) else { return };
         let kind = self.cfg_snapshot.provider.clone();
-        if self.connecting.is_some() || self.discovering_providers || deps.harness.status().running { return; }
+        if self.rechecking || self.connecting.is_some() || self.discovering_providers
+            || deps.harness.status().running { return; }
+        self.rechecking = true;
         let id = self.cfg_snapshot.account_id(&kind);
         deps.runtime.spawn(async move {
             let fresh = discover_provider(kind.clone(), false).await;
             handle.change(move |s, _| {
+                s.rechecking = false;
                 if s.connecting.is_some() || s.live_status.running || s.cfg_snapshot.provider != kind
                     || s.cfg_snapshot.account_id(&kind) != id { return; }
                 let Some(old) = s.providers.iter_mut().find(|p| p.kind == kind) else { return };
@@ -1053,8 +1064,8 @@ fn welcome_marker() -> std::path::PathBuf {
     AppConfig::config_path().with_file_name("welcome-v1")
 }
 
-/// On a Mac the permissions come before the last page.
-const LAST_SETUP_PAGE: usize = if cfg!(target_os = "macos") { 3 } else { 2 };
+/// On a Mac the look for Claude Code comes second, and the permissions come before the last page.
+const LAST_SETUP_PAGE: usize = if cfg!(target_os = "macos") { 4 } else { 2 };
 
 fn welcome(s: &CompanionState, page: usize, k: &Kit) -> El {
     let mut center = col().w_full().grow(1.).center().gap(14.);
@@ -2015,7 +2026,7 @@ fn connect_verb(s: &CompanionState, p: &ProviderStatus) -> &'static str {
         "Signed in"
     } else if p.installed {
         "Sign in"
-    } else if crate::dependencies::package(&p.kind).is_some() {
+    } else if crate::dependencies::installs(&p.kind) {
         "Install"
     } else {
         "Setup guide"
@@ -3579,12 +3590,18 @@ fn claude_status(claude: Option<&ProviderStatus>) -> (&'static str, &'static str
     const PLAN: &str = "Titan uses your Claude plan through Claude Code. The sign-in stays with Claude Code.";
     match claude {
         None => ("Looking for Claude Code…", PLAN),
-        Some(p) if !p.installed => ("Claude Code not found",
-            "Install Claude Code from its official page. Titan finds it within a minute."),
+        Some(p) if !p.installed => ("Claude Code not found", if cfg!(target_os = "macos") {
+            "Terminal opens and gets it from Anthropic."
+        } else {
+            "Install Claude Code from its official page. Titan finds it within a minute."
+        }),
         Some(p) => match p.signed_in {
             Some(true) => ("Claude Code found  ·  Signed in", PLAN),
-            Some(false) => ("Claude Code found  ·  Not signed in",
-                "Claude Code opens in a window to connect your Claude plan."),
+            Some(false) => ("Claude Code found  ·  Not signed in", if cfg!(target_os = "macos") {
+                "Your browser opens. You need a paid plan, like Pro or Max."
+            } else {
+                "Claude Code opens in a window to connect your Claude plan."
+            }),
             None => ("Claude Code found", PLAN),
         },
     }
@@ -3873,7 +3890,21 @@ pub fn render_headless_snap(out_path: &str, tab: ActiveTab, screen: &str) -> any
     state.tab = tab;
     match screen.trim_end_matches("-dark") {
         "welcome" => state.setup_page = Some(0),
-        "setup" => {state.setup_page = Some(1); state.voice_ui.ready = false; state.voice_ui.listening = false;}
+        "claude" => state.setup_page = Some(1),
+        "claude-missing" | "claude-installing" | "claude-failed" => {
+            state.setup_page = Some(1);
+            for p in &mut state.providers { p.installed = false; p.signed_in = None; }
+            if screen.starts_with("claude-installing") { state.connecting = Some(ProviderKind::Claude); }
+            if screen.starts_with("claude-failed") {
+                state.connection_note = Some("The install did not finish. Try again, or install it yourself.".into());
+            }
+        }
+        "claude-signed-out" => {
+            state.setup_page = Some(1);
+            for p in &mut state.providers { p.signed_in = Some(false); }
+        }
+        "claude-looking" => { state.setup_page = Some(1); state.providers.clear(); state.discovering_providers = true; }
+        "setup" => {state.setup_page = Some(LAST_SETUP_PAGE.saturating_sub(2).max(1)); state.voice_ui.ready = false; state.voice_ui.listening = false;}
         "ready" => state.setup_page = Some(LAST_SETUP_PAGE),
         "fresh" => {
             state.setup_page = Some(LAST_SETUP_PAGE);

@@ -140,6 +140,8 @@ enum Action {
     RemoveAccount,
     SignIn,
     SignOut,
+    /// Looks for Claude Code and its sign-in now, not at the next minute.
+    LookForClaude,
     SpeechModel { index: usize },
     InstallVoice,
     Microphone { name: Option<String> },
@@ -307,6 +309,7 @@ fn apply(s: &mut CompanionState, action: Action) {
             let installed = s.providers.iter().any(|p| p.kind == ProviderKind::Claude && p.installed);
             s.connect_provider(ProviderKind::Claude, installed, false);
         }
+        Action::LookForClaude => if is_visible() { s.recheck_sign_in() },
         Action::SpeechModel { index } => {
             if let Some(model) = SpeechModel::ALL.get(index) {
                 s.choose_speech_model(*model);
@@ -451,6 +454,7 @@ mod tests {
         assert_eq!(action(r#"{"do":"switch","name":"askFirst","on":true}"#),
             Action::Switch { name: Switch::AskFirst, on: true });
         assert_eq!(action(r#"{"do":"account"}"#), Action::Account { id: None });
+        assert_eq!(action(r#"{"do":"lookForClaude"}"#), Action::LookForClaude);
         assert_eq!(action(r#"{"do":"microphone","name":null}"#), Action::Microphone { name: None });
         assert!(serde_json::from_str::<Action>(r#"{"do":"format disk"}"#).is_err());
     }

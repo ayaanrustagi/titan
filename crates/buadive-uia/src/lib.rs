@@ -22,5 +22,6 @@ pub use types::{
 pub use watcher::{UiaChangeSignal, UiaEventWatcher};
 #[cfg(target_os = "macos")]
 pub use engine::{
-    foreground_window, landings, window_at, window_element, window_info, window_pid, Landing,
+    foreground_window, landings, menu_bar_icons, menus_end, window_at, window_element, window_info, window_pid,
+    windows_of, Landing,
 };

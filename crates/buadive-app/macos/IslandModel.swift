@@ -13,6 +13,8 @@ final class IslandModel {
     private(set) var levels = [CGFloat](repeating: 0, count: IslandModel.bars)
     private(set) var hovering = false
     @ObservationIgnored var send: (IslandEvent) -> Void = { _ in }
+    /// Where to go once the pointer has left him.
+    @ObservationIgnored private var waiting: Place?
 
     static let bars = 5
     var metrics: Metrics { Metrics(state, place, hovering: hovering) }
@@ -25,11 +27,28 @@ final class IslandModel {
 
     func point(_ inside: Bool) {
         withAnimation(Motion.resize) { hovering = inside }
+        if !inside, let waiting { go(to: waiting) }
         send(inside ? .enter : .leave)
     }
 
-    func move(to next: Place) {
+    /// `pointer` counts like `Seat`. He does not slip away from under it, unless the other island
+    /// comes over him.
+    func move(to next: Place, pointer: CGPoint? = nil) {
+        waiting = nil
         guard next != place else { return }
+        let own = metrics
+        let isCovered = next.neighbour.map {
+            CGRect(x: $0.left, y: 0, width: $0.right - $0.left, height: $0.bottom).intersects(own.frame)
+        }
+        if let pointer, !own.seat.isAway, own.frame.contains(pointer), isCovered != true {
+            waiting = next
+        } else {
+            go(to: next)
+        }
+    }
+
+    private func go(to next: Place) {
+        waiting = nil
         withAnimation(Motion.resize) { place = next }
     }
 

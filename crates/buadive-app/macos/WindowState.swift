@@ -110,8 +110,12 @@ struct ClaudeStatus: Decodable, Equatable {
     var planUse: String?
     /// What the connect button says. Nil when there is nothing to connect.
     var connect: String?
+    /// Terminal is open for the install or the sign-in.
+    var connecting = false
     var busy = false
     var canSignOut = false
+
+    var ready: Bool { installed && signedIn == true }
 }
 
 struct Account: Decodable, Equatable, Identifiable {
@@ -179,7 +183,7 @@ enum Action {
     case selectRun(String), newTask, details(Bool), copyRun(String, json: Bool), copyEvent(String)
     case clearMemory, clearLens
     case model(String), effort(String), refreshModels
-    case account(String?), addAccount(String), removeAccount, signIn, signOut
+    case account(String?), addAccount(String), removeAccount, signIn, signOut, lookForClaude
     case speechModel(Int), installVoice, microphone(String?), refreshMicrophones, microphoneModes, idleUnload(Int)
     case toggle(Switch, Bool), notchStyle(detailed: Bool), checkNetwork
     case record(Bool), shortcut(key: String, cmd: Bool, ctrl: Bool, alt: Bool, shift: Bool)
@@ -207,6 +211,7 @@ enum Action {
         case .removeAccount: ("removeAccount", [:])
         case .signIn: ("signIn", [:])
         case .signOut: ("signOut", [:])
+        case .lookForClaude: ("lookForClaude", [:])
         case .speechModel(let index): ("speechModel", ["index": index])
         case .installVoice: ("installVoice", [:])
         case .microphone(let name): ("microphone", ["name": name])

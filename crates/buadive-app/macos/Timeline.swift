@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One task from top to bottom. What you said is on the right, what was done is on the left.
+/// One task from top to bottom. What you said is on the right, the answer is on the left.
 struct Timeline: View {
     let run: RunPage
     let model: WindowModel
@@ -9,20 +9,22 @@ struct Timeline: View {
 
     var body: some View {
         ScrollView {
-            LazyVStack(alignment: .leading, spacing: model.state.details ? 0 : 18) {
+            LazyVStack(alignment: .leading, spacing: model.state.details ? 0 : 30) {
                 if model.state.details {
                     ForEach(run.events) { event in
                         DetailRow(event: event, copy: { model.send(.copyEvent(event.id)) })
                         if event.id != run.events.last?.id { Divider() }
                     }
+                    if isLive { Progress(state: model.state).padding(.top, 12) }
                 } else {
-                    ForEach(blocks) { block in
-                        BlockView(block: block, copy: { model.send(.copyEvent($0)) })
+                    let turns = Turn.all(in: run.events)
+                    ForEach(turns) { turn in
+                        TurnView(
+                            turn: turn, live: isLive && turn.id == turns.last?.id && turn.end == nil ? model.state : nil,
+                            copy: { model.send(.copyEvent($0)) })
                             .transition(Motion.calm ? .opacity : AnyTransition(.blurReplace(.downUp)))
                     }
-                }
-                if run.success == nil, model.state.running {
-                    Progress(status: model.state.status, thinking: model.state.thinking).padding(.top, model.state.details ? 12 : 0)
+                    if isLive, turns.last?.end != nil { Progress(state: model.state) }
                 }
             }
             .frame(maxWidth: Self.column)
@@ -36,60 +38,113 @@ struct Timeline: View {
         .id("\(run.id) \(model.state.details)")
     }
 
-    /// Steps that follow each other share one box.
-    private var blocks: [Block] {
-        run.events.reduce(into: []) { blocks, event in
-            if event.role == "action", blocks.last?.role == "action" {
-                blocks[blocks.count - 1].events.append(event)
-            } else {
-                blocks.append(Block(role: event.role, events: [event]))
-            }
+    private var isLive: Bool { run.success == nil && model.state.running }
+}
+
+/// One thing that was asked, with everything that came of it.
+struct Turn: Identifiable {
+    var asked: [Event] = []
+    var steps: [Event] = []
+    var notes: [Event] = []
+    var end: Event?
+    var id = ""
+
+    static func all(in events: [Event]) -> [Turn] {
+        events.reduce(into: []) { turns, event in
+            let isOver = turns.last.map { $0.end != nil } ?? true
+            if isOver || event.role == "you" { turns.append(Turn(id: event.id)) }
+            turns[turns.count - 1].take(event)
+        }
+    }
+
+    private mutating func take(_ event: Event) {
+        switch event.role {
+        case "you": asked = [event]
+        case "update":
+            // The same sentence with more words in it, heard while it was still being said.
+            if let last = asked.last, event.text.lowercased().hasPrefix(last.text.lowercased()) { asked.removeLast() }
+            asked.append(event)
+        case "action": steps.append(event)
+        case "done", "stopped": end = event
+        default: notes.append(event)
         }
     }
 }
 
-struct Block: Identifiable {
-    var role: String
-    var events: [Event]
-    var id: String { events.first?.id ?? "" }
-}
-
-struct BlockView: View {
-    let block: Block
+struct TurnView: View {
+    let turn: Turn
+    /// The state of the app while this is what it is busy with.
+    let live: WindowState?
     let copy: (String) -> Void
+    @State private var isOpen = false
 
     var body: some View {
-        if block.role == "action" {
-            StepBox(steps: block.events, copy: copy)
-        } else if let event = block.events.first {
-            line(event).contextMenu { Button("Copy") { copy(event.id) } }
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(turn.asked) { Bubble(text: $0.text).contextMenu(copying: $0, copy) }
+            ForEach(turn.notes) { note($0).contextMenu(copying: $0, copy) }
+            if let live {
+                StepList(steps: turn.steps, copy: copy)
+                Progress(state: live)
+            } else {
+                if let end = turn.end { answer(end).contextMenu(copying: end, copy) }
+                if !turn.steps.isEmpty || time != nil { footer }
+                if isOpen { StepList(steps: turn.steps, copy: copy).transition(.opacity) }
+            }
+        }
+        .animation(Motion.calm ? nil : .smooth(duration: Beat.small), value: isOpen)
+        .animation(Motion.calm ? nil : .smooth(duration: Beat.small), value: live == nil)
+    }
+
+    private var time: String? { Format.seconds(turn.end?.ms) }
+
+    @ViewBuilder private func answer(_ event: Event) -> some View {
+        if event.role == "stopped" {
+            Label(event.text, systemImage: "stop.circle").foregroundStyle(.secondary)
+        } else {
+            Text(event.text).font(.title3).textSelection(.enabled)
         }
     }
 
-    @ViewBuilder private func line(_ event: Event) -> some View {
-        switch block.role {
-        case "you", "update": Bubble(text: event.text)
-        case "handoff":
-            Text(event.text).font(.callout).foregroundStyle(.secondary)
-                .frame(maxWidth: .infinity).multilineTextAlignment(.center)
-        case "thinking":
-            Text(event.text).foregroundStyle(.secondary).textSelection(.enabled)
-        case "error":
+    @ViewBuilder private func note(_ event: Event) -> some View {
+        if event.role == "error" {
             Label {
                 Text(event.text).textSelection(.enabled)
             } icon: {
                 Image(systemName: "exclamationmark.triangle.fill").symbolRenderingMode(.multicolor)
             }
-        case "stopped":
-            Label(event.text, systemImage: "stop.circle").foregroundStyle(.secondary)
-        default:
-            VStack(alignment: .leading, spacing: 5) {
-                Text(event.text).font(.title3).textSelection(.enabled)
-                if let time = Format.seconds(event.ms) {
-                    Text("Done in \(time)").font(.callout).foregroundStyle(.secondary)
-                }
-            }
+        } else {
+            Text(event.text).font(.callout).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity).multilineTextAlignment(.center)
         }
+    }
+
+    /// One quiet line. The steps are behind it for whoever wants to know.
+    @ViewBuilder private var footer: some View {
+        let count = turn.steps.count
+        let text = [count == 0 ? nil : count == 1 ? "1 step" : "\(count) steps", time].compactMap { $0 }.joined(separator: ", ")
+        if count == 0 {
+            Text(text).font(.callout).foregroundStyle(.secondary)
+        } else {
+            Button { isOpen.toggle() } label: {
+                HStack(spacing: 5) {
+                    Text(text).monospacedDigit()
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.semibold))
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
+                }
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint(isOpen ? "Hides the steps" : "Shows the steps")
+        }
+    }
+}
+
+private extension View {
+    func contextMenu(copying event: Event, _ copy: @escaping (String) -> Void) -> some View {
+        contextMenu { Button("Copy") { copy(event.id) } }
     }
 }
 
@@ -108,31 +163,24 @@ struct Bubble: View {
     }
 }
 
-struct StepBox: View {
+/// What was done, one short line each.
+struct StepList: View {
     let steps: [Event]
     let copy: (String) -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 10) {
             ForEach(steps) { step in
-                HStack(alignment: .firstTextBaseline, spacing: 11) {
-                    Image(systemName: Tool.symbol(step.tool))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 20)
-                        .accessibilityHidden(true)
-                    Text(step.text).lineLimit(4).textSelection(.enabled)
-                    Spacer(minLength: 12)
-                    if let time = Format.seconds(step.ms) {
-                        Text(time).font(.callout).monospacedDigit().foregroundStyle(.tertiary)
-                    }
+                HStack(alignment: .firstTextBaseline, spacing: 10) {
+                    Image(systemName: Tool.symbol(step.tool)).frame(width: 20).accessibilityHidden(true)
+                    Text(step.text).lineLimit(1).truncationMode(.tail)
                 }
-                .padding(.horizontal, 13)
-                .padding(.vertical, 9)
+                .foregroundStyle(.secondary)
                 .contextMenu { Button("Copy") { copy(step.id) } }
-                if step.id != steps.last?.id { Divider().padding(.leading, 44) }
+                .transition(Motion.calm ? .opacity : AnyTransition(.blurReplace(.downUp)))
             }
         }
-        .glassSheet(18)
+        .animation(Motion.calm ? nil : .smooth(duration: Beat.small), value: steps.count)
     }
 }
 
@@ -158,19 +206,15 @@ enum Tool {
     }
 }
 
-/// The last line of a task that is still going.
+/// The last line of a task that is still going: his plan if he has said one.
 struct Progress: View {
-    let status: String
-    let thinking: String
+    let state: WindowState
+
+    private var text: String { state.thinking.isEmpty ? "Working…" : state.thinking }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(status.isEmpty ? "Working…" : status).contentTransition(.opacity)
-            if !thinking.isEmpty {
-                Text(thinking).font(.callout).foregroundStyle(.secondary).lineLimit(3).contentTransition(.opacity)
-            }
-        }
-        .animation(.smooth(duration: Beat.small), value: status)
+        Text(text).lineLimit(2).contentTransition(.opacity)
+            .animation(.smooth(duration: Beat.small), value: text)
     }
 }
 

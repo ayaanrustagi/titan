@@ -22,8 +22,8 @@
 
 ## Install it on a Mac
 
-You need an Apple Silicon Mac (M1 or later) with macOS 26 or later, and [Claude Code](https://code.claude.com/docs/en/setup)
-installed and signed in with your Claude plan.
+You need an Apple Silicon Mac (M1 or later) with macOS 26 or later, and a paid Claude plan such as Pro or Max.
+Titan runs on [Claude Code](https://code.claude.com/docs/en/setup). If you don't have it yet, he installs it with you.
 
 1. Download **Titan.dmg** with the link above.
 2. Open the file and drag **Titan** onto **Applications**.
@@ -31,7 +31,8 @@ installed and signed in with your Claude plan.
    <img src="docs/images/install.webp" width="560" alt="Drag. Done. The window that opens: Titan on the left, an arrow, and the Applications folder on the right.">
 3. Open Titan. The first time, macOS says it can't check the app, because it isn't registered with Apple. Choose **Done**,
    open **System Settings > Privacy & Security**, scroll down and choose **Open Anyway**.
-4. Titan asks for Accessibility, Screen Recording and the microphone. Turn them on, and let it download its speech model
+4. Titan looks for Claude Code. If it is missing, press **Install**, then **Sign In**.
+5. Titan asks for Accessibility, Screen Recording and the microphone. Turn them on, and let it download its speech model
    (about 300 MB).
 
 Every Mac has its own settings and permissions. There are no automatic updates: download the new file to update.

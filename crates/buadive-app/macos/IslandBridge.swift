@@ -18,6 +18,11 @@ enum Island {
     static var panel: NSPanel?
     /// Room for the largest notch, its overshoot, and the gap above a floating one.
     static let room = CGSize(width: 640, height: 260)
+    /// Beside another island it also needs the space that one takes when it opens.
+    static let wideRoom = CGSize(width: 1100, height: 860)
+    /// From the first such island on, or he would be cut off on his way back from it.
+    static var isWide = false
+    static var neighbour: Neighbour?
 
     static func makePanel() -> NSPanel {
         let panel = NSPanel(
@@ -47,13 +52,32 @@ enum Island {
 
     /// A picture of one state, for `buadive snap --tab notch`.
     static func picture(_ state: IslandState, place: Place, path: String) -> Bool {
+        let place = beside(place)
         let sample = IslandModel()
         sample.move(to: place)
         sample.show(state)
         sample.hear([0.3, 0.4, 0.3, 0.7, 0.8, 0.6, 1, 0.9, 0.8, 0.5, 0.7, 0.6, 0.3, 0.4, 0.3, 0.2])
         let m = sample.metrics
-        let size = CGSize(width: m.width + 60, height: m.height + (place.floating ? place.inset : 0) + 24)
-        return Picture.take((AnyView(IslandView(model: sample)), size, 0), dark: true, path: path)
+        guard let other = place.neighbour else {
+            let size = CGSize(width: m.width + 60, height: m.height + (place.floating ? place.inset : 0) + 24)
+            return Picture.take((AnyView(IslandView(model: sample)), size, 0), dark: true, path: path)
+        }
+        // A plain black shape stands in for the other island.
+        let both = ZStack(alignment: .top) {
+            IslandShape(corner: 11, top: 0, flare: 0).fill(.black)
+                .frame(width: other.right - other.left, height: other.bottom)
+                .offset(x: (other.left + other.right) / 2)
+            IslandView(model: sample)
+        }
+        let size = CGSize(width: 620, height: max(other.bottom, m.seat.point.y + m.height) + 24)
+        return Picture.take((AnyView(both), size, 0), dark: true, path: path)
+    }
+
+    /// The same place, next to the other island if there is one.
+    static func beside(_ place: Place) -> Place {
+        var place = place
+        place.neighbour = neighbour
+        return place
     }
 }
 
@@ -81,6 +105,16 @@ func buaNotchHear(_ bands: UnsafePointer<Float>, _ count: Int32) {
     Island.model.hear(Array(UnsafeBufferPointer(start: bands, count: Int(count))))
 }
 
+/// Another app's island, from the middle of the screen's top edge. `bottom` is zero if there is none.
+@MainActor @_cdecl("bua_notch_beside")
+func buaNotchBeside(
+    _ left: Double, _ right: Double, _ bottom: Double, _ room: Double, _ row: Double, _ floor: Double
+) {
+    Island.neighbour = bottom <= 0 ? nil : Neighbour(
+        left: left, right: right, bottom: bottom, room: room, row: row, floor: min(floor, Island.wideRoom.height))
+    if Island.neighbour != nil { Island.isWide = true }
+}
+
 /// `x`, `top` and `width` describe the screen in AppKit's coordinates.
 @MainActor @_cdecl("bua_notch_place")
 func buaNotchPlace(
@@ -88,12 +122,16 @@ func buaNotchPlace(
     _ housingWidth: Double, _ housingHeight: Double, _ floating: Bool, _ inset: Double
 ) {
     guard let panel = Island.panel else { return }
-    let frame = CGRect(
-        x: x + (width - Island.room.width) / 2, y: top - Island.room.height,
-        width: Island.room.width, height: Island.room.height)
+    let room = Island.isWide ? Island.wideRoom : Island.room
+    let frame = CGRect(x: x + (width - room.width) / 2, y: top - room.height, width: room.width, height: room.height)
+    let isSameScreen = panel.frame.midX == frame.midX && panel.frame.maxY == frame.maxY
     if panel.frame != frame { panel.setFrame(frame, display: true) }
-    Island.model.move(to: Place(
-        housing: CGSize(width: housingWidth, height: housingHeight), floating: floating, inset: inset))
+    let mouse = NSEvent.mouseLocation
+    let place = Place(
+        housing: CGSize(width: housingWidth, height: housingHeight), floating: floating, inset: inset)
+    Island.model.move(
+        to: Island.beside(place),
+        pointer: isSameScreen ? CGPoint(x: mouse.x - frame.midX, y: frame.maxY - mouse.y) : nil)
 }
 
 @MainActor @_cdecl("bua_notch_picture")

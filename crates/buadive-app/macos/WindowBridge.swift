@@ -111,6 +111,12 @@ enum Windows {
     /// Whether anyone can see a window. A covered one, or one on another desktop, does not count.
     static var areVisible: Bool { [main, settings].contains { $0?.occlusionState.contains(.visible) == true } }
 
+    /// Somebody is looking at the newest task right now, with nothing in front of it.
+    static var isInFront: Bool {
+        guard let main, NSApp.isActive, main.isMainWindow, main.attachedSheet == nil else { return false }
+        return main.occlusionState.contains(.visible) && model.state.run?.id == model.state.runs.first?.id
+    }
+
     /// Nothing is sent to a window that cannot be seen, so it asks for the news when it comes back.
     static func catchUp(_ notification: Notification) {
         guard let window = notification.object as? NSWindow, window.occlusionState.contains(.visible) else { return }
@@ -262,6 +268,9 @@ func buaWindowHide() { Windows.hide() }
 
 @MainActor @_cdecl("bua_window_visible")
 func buaWindowVisible() -> Bool { Windows.areVisible }
+
+@MainActor @_cdecl("bua_window_in_front")
+func buaWindowInFront() -> Bool { Windows.isInFront }
 
 /// Leaves only the notch and the menu bar icon, without a Dock icon, until a window opens.
 @MainActor @_cdecl("bua_window_rest")

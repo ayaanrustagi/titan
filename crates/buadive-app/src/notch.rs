@@ -54,6 +54,8 @@ const EXPAND_PAD_BOT: f32 = 10.0;
 const MAX_EXPAND_LINES: usize = 7;
 
 /// Keep notch gently visible for 14s after BUADive finishes answering so the user can read Output!
+/// The Mac has its own rule, see `is_read` in notch/macos.rs.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 const OUTPUT_HOLD_SECS: u64 = 14;
 
 static LENS_REV: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -170,6 +172,9 @@ struct NotchWindowState {
     /// When the answer last said out loud was published, and how often Stop had been used by then.
     #[cfg(target_os = "macos")]
     said: (Option<Instant>, u64),
+    /// When the pointer was last on the notch and left it.
+    #[cfg(target_os = "macos")]
+    pointer_left: Option<Instant>,
 }
 
 static NOTCH_STATE: OnceLock<Arc<parking_lot::Mutex<Option<NotchWindowState>>>> = OnceLock::new();
@@ -228,6 +233,8 @@ pub fn spawn_dynamic_notch(shared: Arc<NotchShared>) -> Result<()> {
         drafted: 0,
         #[cfg(target_os = "macos")]
         said: (None, 0),
+        #[cfg(target_os = "macos")]
+        pointer_left: None,
     });
 
     std::thread::Builder::new()
@@ -564,6 +571,12 @@ fn body_pressed(hwnd: Window) {
     };
     if at_rest {
         toggle_mic(hwnd);
+        return;
+    }
+    // On the Mac a click on an answer puts it away. It used to change the size of the notch for good.
+    #[cfg(target_os = "macos")]
+    if platform::is_showing_answer() {
+        hide_output(hwnd);
         return;
     }
     {

@@ -20,7 +20,8 @@ pub use platform::enumerate_visible_windows;
 pub use platform::window_info_from_hwnd;
 #[cfg(target_os = "macos")]
 pub use platform::{
-    foreground_window, landings, under, window_at, window_element, window_info, window_pid, Landing,
+    foreground_window, landings, menu_bar_icons, menus_end, under, window_at, window_element, window_info,
+    window_pid, windows_of, Landing,
 };
 
 /// Only macOS can look. Elsewhere `verify_target` is the only check.

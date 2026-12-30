@@ -33,6 +33,46 @@ struct Place: Equatable {
     var floating = false
     /// Distance from the top of the screen to a floating notch.
     var inset: CGFloat = 0
+    /// Always floating while there is one.
+    var neighbour: Neighbour?
+}
+
+/// The island of another app that has the camera, see notch/neighbour.rs. Distances are from the middle
+/// of the screen's top edge.
+struct Neighbour: Equatable {
+    var left: CGFloat
+    var right: CGFloat
+    var bottom: CGFloat
+    /// Free space in the menu bar to the left of it, and the height of that bar.
+    var room: CGFloat
+    var row: CGFloat
+    /// The bottom of the space that Titan can use.
+    var floor: CGFloat
+
+    static let gap: CGFloat = 6
+    /// Titan's width in the menu bar: asleep, awake, and with the pointer on him.
+    static let (asleep, awake, pointed): (CGFloat, CGFloat, CGFloat) = (36, 92, 122)
+}
+
+/// Where the middle of his top edge is, from the middle of the screen's top edge.
+enum Seat: Equatable {
+    /// Around the camera, or floating by that much below the edge.
+    case middle(CGFloat)
+    /// In the menu bar, next to the other island.
+    case beside(CGPoint)
+    /// Hanging under the other island.
+    case under(CGPoint)
+    /// The menus need the space, and there is nothing to say.
+    case away(CGPoint)
+
+    var point: CGPoint {
+        switch self {
+        case .middle(let inset): CGPoint(x: 0, y: inset)
+        case .beside(let point), .under(let point), .away(let point): point
+        }
+    }
+    var isAway: Bool { if case .away = self { true } else { false } }
+    var isBeside: Bool { if case .beside = self { true } else { false } }
 }
 
 enum Stage: Int, Comparable {
@@ -47,6 +87,7 @@ struct Metrics: Equatable {
     var height: CGFloat
     var corner: CGFloat
     var flare: CGFloat
+    var seat: Seat
 
     static let replyLines = 3
     static var replyFont: NSFont { .systemFont(ofSize: 14, weight: .medium) }
@@ -83,13 +124,46 @@ struct Metrics: Equatable {
         }
         // The outward curve where the notch meets the top edge of the screen.
         flare = attached ? (stage == .idle ? 6 : stage <= .line ? 9 : 13) : 0
+        seat = .middle(attached ? 0 : place.inset)
+        if let other = place.neighbour { sit(by: other, hovering: hovering) }
+    }
+
+    /// Counted like `Seat`.
+    var frame: CGRect {
+        CGRect(x: seat.point.x - width / 2, y: seat.point.y, width: width, height: height)
+    }
+
+    /// Small, he fits in the menu bar beside the other island. Anything larger hangs under it.
+    private mutating func sit(by other: Neighbour, hovering: Bool) {
+        let centre = (other.left + other.right) / 2
+        // Room for the buttons too, or he would jump away from under the pointer.
+        let needed = Neighbour.gap * 2 + (stage == .idle ? Neighbour.asleep : Neighbour.pointed)
+        if stage <= .wings, needed <= other.room {
+            width = stage == .idle ? Neighbour.asleep : hovering ? Neighbour.pointed : Neighbour.awake
+            height = min(26, max(22, other.row - 2))
+            bar = height
+            corner = height / 2
+            seat = .beside(CGPoint(
+                x: other.left - Neighbour.gap - width / 2, y: max(0, (other.row - height) / 2)))
+        } else if stage == .idle {
+            seat = .away(CGPoint(x: centre, y: 0))
+        } else {
+            if stage == .detail {
+                // The first row only holds the buttons, so there is no camera to clear.
+                height -= bar - 24
+                bar = 24
+            }
+            // Below a very tall page he covers the end of it instead of leaving the screen.
+            let lowest = other.floor - height - Neighbour.gap
+            seat = .under(CGPoint(x: centre, y: min(other.bottom + Neighbour.gap, lowest)))
+        }
     }
 
     /// Pictures say it all, except an answer and a problem that somebody has to do something about.
     private static func stage(_ s: IslandState) -> Stage {
         guard s.open else { return .idle }
-        guard s.compact else { return .detail }
         if s.showReply { return .reply }
+        guard s.compact else { return .detail }
         return s.phase == .problem || s.phase == .network ? .line : .wings
     }
 

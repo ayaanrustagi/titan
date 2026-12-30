@@ -19,8 +19,10 @@ struct IslandView: View {
         .onTapGesture { model.send(.press) }
         .onHover { model.point($0) }
         // At rest it swells a little under the pointer, to show that it can be clicked.
-        .scaleEffect(m.stage == .idle && model.hovering ? 1.06 : 1, anchor: .top)
-        .padding(.top, model.place.floating ? model.place.inset : 0)
+        .scaleEffect(m.seat.isAway ? 0.5 : m.stage == .idle && model.hovering ? 1.06 : 1, anchor: m.seat.isBeside ? .center : .top)
+        .opacity(m.seat.isAway ? 0 : 1)
+        .allowsHitTesting(!m.seat.isAway)
+        .offset(x: m.seat.point.x, y: m.seat.point.y)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .environment(\.colorScheme, .dark)
         .accessibilityElement(children: .contain)
@@ -45,13 +47,15 @@ struct IslandView: View {
     }
 }
 
-/// Black where it meets the camera, and clear glass further down. A floating one is glass all over.
+/// Black where it meets the camera, and clear glass further down. A floating one is glass all over,
+/// except in the menu bar, where the island beside it is black too.
 private struct IslandBody: View {
     let shape: IslandShape
     let metrics: Metrics
     let floating: Bool
 
-    private var glassy: Bool { floating || metrics.stage > .wings }
+    private var isClear: Bool { floating && !metrics.seat.isBeside }
+    private var glassy: Bool { isClear || metrics.stage > .wings }
 
     var body: some View {
         ZStack {
@@ -60,9 +64,9 @@ private struct IslandBody: View {
             }
             shape.fill(LinearGradient(
                 stops: [
-                    .init(color: .black.opacity(floating ? 0.3 : 1), location: 0),
-                    .init(color: .black.opacity(floating ? 0.3 : 1), location: metrics.bar / max(metrics.height, 1)),
-                    .init(color: .black.opacity(floating ? 0.3 : glassy ? 0.42 : 1), location: 1),
+                    .init(color: .black.opacity(isClear ? 0.3 : 1), location: 0),
+                    .init(color: .black.opacity(isClear ? 0.3 : 1), location: metrics.bar / max(metrics.height, 1)),
+                    .init(color: .black.opacity(isClear ? 0.3 : glassy ? 0.42 : 1), location: 1),
                 ],
                 startPoint: .top, endPoint: .bottom))
         }

@@ -11,7 +11,7 @@ use crate::types::{
 };
 use anyhow::{anyhow, bail, Result};
 use objc2::MainThreadMarker;
-use objc2_app_kit::NSWindow;
+use objc2_app_kit::{NSRunningApplication, NSWindow};
 use objc2_application_services::{AXError, AXUIElement};
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFDictionary, CFNumber, CFRetained, CFString, CFType,
@@ -19,7 +19,7 @@ use objc2_core_foundation::{
 use objc2_core_graphics::{
     CGDisplayBounds, CGMainDisplayID, CGWindowListCopyWindowInfo, CGWindowListOption,
 };
-use objc2_foundation::NSPoint;
+use objc2_foundation::{NSPoint, NSString};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,13 @@ const WALK_BUDGET: Duration = Duration::from_millis(1800);
 /// Together with `WALK_BUDGET`, still under that limit.
 const WAKE_BUDGET: Duration = Duration::from_millis(2000);
 const MAX_VISITED: usize = 2400;
+/// For all the menus of an app, which can be busy with something else.
+const MENU_BUDGET: Duration = Duration::from_millis(200);
+/// Of a menu bar, on one screen.
+const MAX_ICONS: usize = 128;
+const TALLEST_BAR: i32 = 60;
+/// `NSStatusWindowLevel`.
+const ICON_LAYER: i32 = 25;
 
 /// Reading our own elements would run AppKit code on this thread, so the engine never does.
 fn own_pid() -> i32 {
@@ -111,6 +118,47 @@ fn find_window(id: isize) -> Option<ScreenWindow> {
     screen_windows(CGWindowListOption::OptionIncludingWindow, id)
         .into_iter()
         .find(|w| w.id == id as isize)
+}
+
+/// The windows that an app has on the screen now, whatever their layer.
+pub fn windows_of(pid: i32) -> Vec<Rect> {
+    on_screen().into_iter().filter(|w| w.pid == pid).map(|w| w.rect).collect()
+}
+
+/// How far an app's menus reach into the menu bar, counted from its left end. `None` if it does not
+/// say in time.
+pub fn menus_end(pid: i32) -> Option<i32> {
+    if pid == own_pid() {
+        return None;
+    }
+    let deadline = Instant::now() + MENU_BUDGET;
+    let bar = ax::element(&ax::app(pid), "AXMenuBar")?;
+    let start = frame(&bar)?.left;
+    let mut end = None;
+    for menu in ax::elements(&bar, "AXChildren") {
+        if Instant::now() > deadline {
+            return None;
+        }
+        end = end.max(Some(frame(&menu)?.right - start));
+    }
+    end
+}
+
+/// The icons in every menu bar. Since macOS 27 one process draws all of them in a single window.
+/// Before that each had a window of its own.
+pub fn menu_bar_icons() -> Vec<Rect> {
+    let agent = NSString::from_str("com.apple.MenuBarAgent");
+    let agent = NSRunningApplication::runningApplicationsWithBundleIdentifier(&agent).firstObject();
+    let drawn = agent.map(|agent| ax::elements(&ax::app(agent.processIdentifier()), "AXWindows")).unwrap_or_default();
+    let icons = drawn.iter().flat_map(|bar| ax::elements_capped(bar, "AXChildren", MAX_ICONS)).filter_map(|icon| frame(&icon));
+    let windows = on_screen().into_iter()
+        .filter(|w| w.layer == ICON_LAYER && w.owner == "Control Center").map(|w| w.rect);
+    icons.chain(windows).filter(|icon| icon.width() > 0 && (1..=TALLEST_BAR).contains(&icon.height())).collect()
+}
+
+fn frame(el: &AXUIElement) -> Option<Rect> {
+    let (at, size) = (ax::get(el, "AXPosition")?, ax::get(el, "AXSize")?);
+    Some(ax::rect(ax::as_point(&at)?, ax::as_size(&size)?))
 }
 
 /// Normal, floating and modal windows. Excludes the Dock, menu bar and other system layers.

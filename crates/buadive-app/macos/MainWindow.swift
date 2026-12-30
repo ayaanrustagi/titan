@@ -163,21 +163,17 @@ struct TaskPage: View {
     }
 
     @ToolbarContentBuilder private var tools: some ToolbarContent {
+        ToolbarSpacer(.flexible)
         if let run = state.run {
             ToolbarItem {
-                Picker("View", selection: Binding(get: { state.details }, set: { model.send(.details($0)) })) {
-                    Text("Summary").tag(false)
-                    Text("Details").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .help("Show the summary or every step")
-            }
-            ToolbarItem {
-                Menu("Copy", systemImage: "doc.on.doc") {
+                Menu("More", systemImage: "ellipsis") {
+                    Toggle("Show Every Detail", isOn: Binding(get: { state.details }, set: { model.send(.details($0)) }))
+                    Divider()
                     Button("Copy as Markdown") { model.send(.copyRun(run.id, json: false)) }
                     Button("Copy as JSON") { model.send(.copyRun(run.id, json: true)) }
                 }
-                .help("Copy this task")
+                .menuIndicator(.hidden)
+                .help("Details and copying")
             }
         }
         ToolbarItem {

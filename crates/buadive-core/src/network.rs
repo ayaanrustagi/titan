@@ -145,6 +145,10 @@ pub fn diagnose_provider_error(
     if raw.starts_with("OpenCode free-tier model ") {
         return (FailureDiagnosis::QuotaExceeded, raw.to_string());
     }
+    // It says what to do. Another model would not help.
+    if raw.starts_with("Claude Code is not installed") {
+        return (FailureDiagnosis::AuthRequired, raw.to_string());
+    }
     if let Some(quota_msg) = detect_quota_or_rate_limit(raw, provider_name) {
         return (FailureDiagnosis::QuotaExceeded, quota_msg);
     }
@@ -719,6 +723,13 @@ mod tests {
         );
         let snap = mon.probe(true).await;
         assert!(snap.is_offline(), "expected offline when all probes fail, got {:?}", snap.status);
+    }
+
+    #[test]
+    fn a_missing_claude_code_is_named_and_not_blamed_on_the_model() {
+        let raw = "Claude Code is not installed. Open Titan’s settings, then Account.";
+        let (kind, msg) = diagnose_provider_error(raw, "Claude Sonnet", "Claude", &NetworkSnapshot::default());
+        assert_eq!((kind, msg.as_str()), (FailureDiagnosis::AuthRequired, raw));
     }
 
     #[tokio::test]

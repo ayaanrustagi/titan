@@ -742,7 +742,8 @@ impl AgentHarness {
                             prior_history.push(SessionTurn { goal: input.text.clone(), summary: final_summary.clone() });
                             total_history_turns += 1;
                             self.executor.memory.append_session_turn(&input.text, &final_summary);
-                            log("Interruption completed", &final_summary);
+                            self.traces.push_event(&run_id,
+                                TraceEvent::new(step, TraceEventKind::RunCompleted, "Interruption completed", &final_summary));
                             self.live_status.write().publish_reply(&final_summary);
                         } else {
                             log("Discarded current task", &input.text);
@@ -760,12 +761,7 @@ impl AgentHarness {
                             break;
                         }
                         let Some(old) = next_restore else {
-                            if finished {
-                                self.traces.push_event(
-                                    &run_id,
-                                    TraceEvent::new(step, TraceEventKind::RunCompleted, "Done", &final_summary),
-                                );
-                            } else {
+                            if !finished {
                                 final_summary = "Discarded the current task.".into();
                             }
                             break;
@@ -3193,11 +3189,7 @@ impl AgentHarness {
                         &run_id,
                         TraceEvent::new(
                             step,
-                            if final_success {
-                                TraceEventKind::RunCompleted
-                            } else {
-                                TraceEventKind::StatusUpdate
-                            },
+                            TraceEventKind::RunCompleted,
                             if final_success { "Done" } else { "Needs Input" },
                             &final_summary,
                         )
@@ -4379,6 +4371,7 @@ impl AgentHarness {
             m.started_before_speech_end |= started_before_speech_end;
             m.verification_state = verification_state;
         });
+        self.traces.note_ending(&run_id, offset + steps_taken, self.hub.is_cancelled(), &final_summary, total_ms);
         self.traces.finish_run(&run_id, final_success, &final_summary);
         {
             let mut st = self.live_status.write();
@@ -5577,7 +5570,8 @@ fn mentions_problem(summary: &str) -> bool {
 pub fn build_turn_system_prompt(cfg: &AppConfig, model: &str, effort: buadive_core::ReasoningEffort) -> String {
     let base = crate::model_profile::ModelPromptProfile::for_model(&cfg.provider, model, effort)
         .build_system_prompt(system_prompt());
-    if cfg.shows_answers_on_screen() {
+    // The notch of the Mac is as small as a note on the screen.
+    if cfg!(target_os = "macos") || cfg.shows_answers_on_screen() {
         base + crate::prompt::ON_SCREEN_ANSWERS
     } else {
         base

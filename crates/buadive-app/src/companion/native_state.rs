@@ -83,14 +83,14 @@ fn run_row(run: &RunTrace) -> Value {
 }
 
 fn run_page(run: &RunTrace, details: bool) -> Value {
-    // Only the call names its tool, and the result right after it is what the summary shows.
-    let mut tool = None;
+    // Only the call names its tool and arguments. The summary shows the result right after it.
+    let mut call = None;
     let events: Vec<_> = run
         .events
         .iter()
         .filter_map(|event| {
-            tool = event.tool_name.as_deref().or(tool);
-            if details { Some(detail(event)) } else { summary(event, tool) }
+            call = event.tool_name.as_deref().map(|tool| (tool, event.tool_args.as_ref().unwrap_or(&Value::Null))).or(call);
+            if details { Some(detail(event)) } else { summary(event, call) }
         })
         .collect();
     let mut page = run_row(run);
@@ -99,23 +99,38 @@ fn run_page(run: &RunTrace, details: bool) -> Value {
 }
 
 /// The part of an event a person wants to read, or `None` for one that is only worth seeing in the details.
-fn summary(event: &buadive_core::TraceEvent, tool: Option<&str>) -> Option<Value> {
+fn summary(event: &buadive_core::TraceEvent, call: Option<(&str, &Value)>) -> Option<Value> {
     let content = event.content.as_str();
+    let step;
     let (role, text) = match event.kind {
         TraceEventKind::RunStarted => ("you", content.trim_start_matches("Goal: ")),
-        TraceEventKind::ContextHandoff => ("handoff", content),
+        // Another model goes on. Shortening his own memory happens under this name as well.
+        TraceEventKind::ContextHandoff if event.title.starts_with("Handoff") => ("handoff", content),
         TraceEventKind::WordSteer => ("update", content.split(" | New:").next().unwrap_or_default()
             .trim_start_matches("Full: ").trim_matches('"')),
-        TraceEventKind::ModelThought if event.title == "Plan Thought" => ("thinking", content),
-        TraceEventKind::ToolResult => ("action", content),
+        // The user pressed Escape before it happened.
+        TraceEventKind::ToolResult if content.starts_with("Aborted by") => return None,
+        TraceEventKind::ToolResult => {
+            step = match content.split_once(" is already in the requested state") {
+                Some((control, _)) => format!("{control} was already set"),
+                None => super::plain::step(&event.title, call),
+            };
+            ("action", step.as_str())
+        }
+        // He goes on after these. How the task ended is always an event of its own.
+        TraceEventKind::Error if event.title == "Parse Recovery" => return None,
+        TraceEventKind::Error if ["Tool Error", "Stream action failed", "Local action failed"].contains(&event.title.as_str()) =>
+            ("action", "That try didn’t work"),
         TraceEventKind::Error => ("error", content),
+        // Something else that was asked while he was busy, and what he went back to after it.
+        TraceEventKind::StatusUpdate if ["New active task", "Resuming task"].contains(&event.title.as_str()) => ("you", content),
         TraceEventKind::RunCompleted => ("done", content),
         TraceEventKind::RunCancelled => ("stopped", content),
         _ => return None,
     };
     Some(json!({
         "id": event.id, "role": role, "text": truncate(text.trim(), SHOWN_CHARS),
-        "tool": tool.filter(|_| role == "action"), "ms": event.duration_ms,
+        "tool": call.map(|(tool, _)| tool).filter(|_| role == "action"), "ms": event.duration_ms,
     }))
 }
 
@@ -177,6 +192,12 @@ fn model(s: &CompanionState) -> Value {
 fn claude(s: &CompanionState) -> Value {
     let claude = s.providers.iter().find(|p| p.kind == ProviderKind::Claude);
     let (_, help) = claude_status(claude);
+    let help = match &s.connecting {
+        Some(_) if s.logging_out => help,
+        Some(_) if claude.is_some_and(|p| p.installed) => "Finish in Terminal and your browser.",
+        Some(_) => "Terminal is getting it. This can take a few minutes.",
+        None => help,
+    };
     let busy = s.connecting.is_some() || s.live_status.running || s.test_running || s.discovering_providers;
     let shared = crate::dependencies::shared_login(&ProviderKind::Claude, s.cfg_snapshot.account_id(&ProviderKind::Claude));
     let signed_in = claude.and_then(|p| p.signed_in);
@@ -200,6 +221,7 @@ fn claude(s: &CompanionState) -> Value {
             "Setup guide" => "Setup Guide",
             verb => verb,
         }),
+        "connecting": s.connecting.is_some(),
         "busy": busy,
         // The default sign-in belongs to Claude Code, which other apps share.
         "canSignOut": installed && !shared && signed_in != Some(false),
@@ -260,9 +282,32 @@ mod tests {
     fn the_summary_keeps_what_was_said_and_done() {
         let page = screen(&CompanionState::preview_demo());
         let roles: Vec<_> = page["run"]["events"].as_array().unwrap().iter().map(|e| e["role"].as_str().unwrap()).collect();
-        assert_eq!(roles, ["update", "thinking", "action", "done"]);
+        assert_eq!(roles, ["update", "action", "done"]);
         assert_eq!(page["run"]["events"][0]["text"], "open youtube and go to mrbeast");
-        assert_eq!(page["run"]["events"][2]["tool"], "open_url");
+        assert_eq!(page["run"]["events"][1]["tool"], "open_url");
+        assert_eq!(page["run"]["events"][1]["text"], "Opened youtube.com");
+    }
+
+    #[test]
+    fn the_summary_says_only_what_really_happened() {
+        use buadive_core::TraceEvent;
+        let on = |kind, title: &str, content: &str| {
+            summary(&TraceEvent::new(1, kind, title, content), Some(("click", &Value::Null)))
+                .map(|e| (e["role"].as_str().unwrap().to_owned(), e["text"].as_str().unwrap().to_owned()))
+        };
+        let is = |role: &str, text: &str| Some((role.to_owned(), text.to_owned()));
+        let result = || TraceEventKind::ToolResult;
+        assert_eq!(on(result(), "Clicking \"Send\" (9ms)", "Clicked at 1,2"), is("action", "Clicked “Send”"));
+        assert_eq!(on(result(), "Clicking \"Send\" (9ms)", "Aborted by user override."), None);
+        assert_eq!(on(result(), "Toggling \"Dark\"", "Dark is already in the requested state"), is("action", "Dark was already set"));
+        assert_eq!(on(TraceEventKind::Error, "Tool Error", "click: no such node 0x3f"), is("action", "That try didn’t work"));
+        assert_eq!(on(TraceEventKind::Error, "Parse Recovery", "Raw output: {"), None);
+        assert_eq!(on(TraceEventKind::Error, "Provider limit", "Limit reached."), is("error", "Limit reached."));
+        assert_eq!(on(TraceEventKind::RunCompleted, "Needs Input", "Which Sam?"), is("done", "Which Sam?"));
+        assert_eq!(on(TraceEventKind::StatusUpdate, "New active task", "open Mail"), is("you", "open Mail"));
+        assert_eq!(on(TraceEventKind::StatusUpdate, "Ready", ""), None);
+        assert_eq!(on(TraceEventKind::ContextHandoff, "Pre-compacted context swapped (0ms stall)", "Swapped"), None);
+        assert_eq!(on(TraceEventKind::ContextHandoff, "Handoff · Sonnet → Opus", "Opus goes on"), is("handoff", "Opus goes on"));
     }
 
     #[test]
@@ -299,6 +344,31 @@ mod tests {
         s.providers.clear();
         assert_eq!(screen(&s)["claude"]["status"], "Looking for Claude Code");
         assert!(screen(&s)["claude"]["signedIn"].is_null());
+    }
+
+    #[test]
+    fn a_missing_claude_code_is_offered_for_install_then_for_sign_in() {
+        let mut s = CompanionState::preview_demo();
+        s.providers[0].installed = false;
+        s.providers[0].signed_in = None;
+        let claude = |s: &CompanionState| screen(s)["claude"].clone();
+        assert_eq!(claude(&s)["connect"], "Install");
+        assert_eq!(claude(&s)["installed"], false);
+        s.connecting = Some(ProviderKind::Claude);
+        assert_eq!((&claude(&s)["connect"], &claude(&s)["busy"]), (&json!("Installing…"), &json!(true)));
+        s.connecting = None;
+        s.providers[0].installed = true;
+        s.providers[0].signed_in = Some(false);
+        assert_eq!(claude(&s)["connect"], "Sign In");
+        s.providers[0].signed_in = Some(true);
+        assert!(claude(&s)["connect"].is_null());
+    }
+
+    #[test]
+    fn a_failed_install_says_so_until_the_next_try() {
+        let mut s = CompanionState::preview_demo();
+        s.connection_note = Some("The install did not finish.".into());
+        assert_eq!(screen(&s)["claude"]["help"], "The install did not finish.");
     }
 
     #[test]
