@@ -1,9 +1,6 @@
 <div align="center">
 
-<a href="docs/film.mp4"><picture>
-<source media="(prefers-reduced-motion: reduce)" srcset="docs/images/hero.webp">
-<img src="docs/images/film.webp" width="100%" alt="Titan's film. His eyes open in the dark. He dives into the notch of a MacBook, finds the switch and turns the Mac dark. He asks before he sends a message. Then he becomes the T in TITAN. Say it. He does it.">
-</picture></a>
+<a href="https://ayaanrustagi.com/titan/film.mp4"><img src="docs/images/film.webp" width="100%" alt="Titan's film. His eyes open in the dark. He dives into the notch of a MacBook, finds the switch and turns the Mac dark. He asks before he sends a message. Then he becomes the T in TITAN. Say it. He does it."></a>
 
 <sub>An animation, not a screen recording. Click it for the video with sound.</sub>
 
