@@ -12,7 +12,8 @@ struct MainWindow: View {
                 .navigationSplitViewColumnWidth(min: 460, ideal: 760)
         }
         .frame(minWidth: 720, minHeight: 460)
-        .background { WindowGlass() }
+        .background { Ground() }
+        .tint(.titan)
         .sheet(isPresented: .constant(model.state.setup != nil)) {
             WelcomeView(model: model).interactiveDismissDisabled().presentationPreventsAppTermination(false)
         }
@@ -115,18 +116,41 @@ struct TaskPage: View {
     private var state: WindowState { model.state }
 
     var body: some View {
-        Group {
+        ZStack {
             if let run = state.run {
                 Timeline(run: run, model: model)
-            } else {
-                EmptyPage(shortcut: Format.keys(state.shortcut.keys))
+                    .padding(.top, Presence.header)
+                    // The steps wait until he has passed them.
+                    .transition(.asymmetric(
+                        insertion: .offset(y: 16).combined(with: .opacity).animation(Beat.travel(Beat.big).delay(Motion.calm ? 0 : 0.27)),
+                        removal: .opacity.animation(.easeOut(duration: 0.12))))
             }
         }
+        .animation(Motion.calm ? nil : Beat.travel(Beat.big), value: state.run == nil)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaInset(edge: .bottom, spacing: 0) { Composer(model: model) }
+        .background { Presence(model: model) }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size = $0 }
+        .onContinuousHover { follow($0) }
+        .onChange(of: model.draft) {
+            // He reads along while something is typed.
+            guard !Motion.calm, !model.draft.isEmpty else { return }
+            model.director.look = CGPoint(x: min(0.7, Double(model.draft.count) * 0.03 - 0.7), y: 1)
+        }
         .navigationTitle(state.run?.goal ?? "Titan")
         .navigationSubtitle(subtitle)
         .toolbar { tools }
+        .toolbar(removing: .title)
+    }
+
+    @State private var size = CGSize.zero
+
+    private func follow(_ phase: HoverPhase) {
+        guard !Motion.calm, size.width > 0 else { return }
+        guard case .active(let spot) = phase else { return model.director.look = .zero }
+        let middle = CGPoint(x: size.width / 2, y: state.run == nil ? size.height * 0.45 : Presence.small / 2)
+        model.director.look = CGPoint(
+            x: max(-1, min(1, (spot.x - middle.x) / (size.width * 0.42))), y: max(-1, min(1, (spot.y - middle.y) / (size.height * 0.5))))
     }
 
     private var subtitle: String {
@@ -160,20 +184,5 @@ struct TaskPage: View {
             Button("New Task", systemImage: "square.and.pencil") { model.send(.newTask) }
                 .help("Start a new task")
         }
-    }
-}
-
-struct EmptyPage: View {
-    let shortcut: String
-
-    var body: some View {
-        VStack(spacing: 14) {
-            Emblem(size: 92)
-            Text("What can I do for you?").font(.title).fontWeight(.semibold)
-            Text("Type below, or press \(shortcut) and speak.")
-                .font(.title3).foregroundStyle(.secondary)
-        }
-        .multilineTextAlignment(.center)
-        .padding(40)
     }
 }

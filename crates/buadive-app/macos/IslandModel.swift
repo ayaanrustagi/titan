@@ -11,17 +11,21 @@ final class IslandModel {
     private(set) var state = IslandState()
     private(set) var place = Place()
     private(set) var levels = [CGFloat](repeating: 0, count: IslandModel.bars)
-    var hovering = false
-    var pressed = false
+    private(set) var hovering = false
     @ObservationIgnored var send: (IslandEvent) -> Void = { _ in }
 
     static let bars = 5
-    var metrics: Metrics { Metrics(state, place) }
+    var metrics: Metrics { Metrics(state, place, hovering: hovering) }
 
     func show(_ next: IslandState) {
         guard next != state else { return }
-        let (from, to) = (metrics, Metrics(next, place))
+        let (from, to) = (metrics, Metrics(next, place, hovering: hovering))
         withAnimation(Motion.between(from, to)) { state = next }
+    }
+
+    func point(_ inside: Bool) {
+        withAnimation(Motion.resize) { hovering = inside }
+        send(inside ? .enter : .leave)
     }
 
     func move(to next: Place) {

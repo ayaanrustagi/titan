@@ -247,8 +247,7 @@ final class ShortcutRecorder {
 }
 
 @MainActor @_cdecl("bua_window_start")
-func buaWindowStart(_ rgba: UnsafePointer<UInt8>, _ side: Int32, _ callback: @escaping WindowCallback) {
-    Logo.image = Island.logo(rgba, side: Int(side))
+func buaWindowStart(_ callback: @escaping WindowCallback) {
     Windows.start(callback)
 }
 
@@ -273,10 +272,8 @@ func buaWindowLevel(_ level: Float) { Windows.model.hear(Double(level)) }
 
 @MainActor @_cdecl("bua_window_picture")
 func buaWindowPicture(
-    _ rgba: UnsafePointer<UInt8>, _ side: Int32, _ json: UnsafePointer<CChar>,
-    _ page: UnsafePointer<CChar>, _ dark: Bool, _ path: UnsafePointer<CChar>
+    _ json: UnsafePointer<CChar>, _ page: UnsafePointer<CChar>, _ dark: Bool, _ path: UnsafePointer<CChar>
 ) -> Bool {
-    Logo.image = Island.logo(rgba, side: Int(side))
     guard let state = Windows.decode(json) else { return false }
     return Picture.take(state, page: String(cString: page), dark: dark, path: String(cString: path))
 }

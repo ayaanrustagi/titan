@@ -22,7 +22,7 @@ const TICK: Duration = Duration::from_millis(33);
 const POINTER_CHECK: Duration = Duration::from_millis(100);
 const IDLE_CHECK: Duration = Duration::from_millis(1500);
 const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba"));
-const LOGO_SIDE: i32 = 256;
+const LOGO_SIDE: u32 = 256;
 static FOLLOW_BOUNDS: Mutex<Option<NSRect>> = Mutex::new(None);
 
 /// The panel lives on the main thread, so there is nothing to carry around here.
@@ -34,13 +34,13 @@ pub(super) struct Window;
 mod island {
     use super::c_char;
     unsafe extern "C" {
-        pub fn bua_notch_start(rgba: *const u8, side: i32, event: extern "C" fn(i32));
+        pub fn bua_notch_start(event: extern "C" fn(i32));
         pub fn bua_notch_show(json: *const c_char) -> bool;
         pub fn bua_notch_hide();
         pub fn bua_notch_hear(bands: *const f32, count: i32);
         pub fn bua_notch_place(x: f64, top: f64, width: f64, housing_w: f64, housing_h: f64, floating: bool, inset: f64);
         pub fn bua_notch_picture(
-            rgba: *const u8, side: i32, json: *const c_char, path: *const c_char,
+            json: *const c_char, path: *const c_char,
             housing_w: f64, housing_h: f64, floating: bool,
         ) -> bool;
     }
@@ -104,17 +104,14 @@ pub fn wake() {
 struct Scene<'a> {
     open: bool,
     compact: bool,
-    announce: bool,
     phase: &'a str,
     title: &'a str,
     detail: &'a str,
     live: bool,
     goal: &'a str,
-    plan: &'a str,
     tools: &'a str,
+    history: &'a [String],
     reply: &'a str,
-    clock: &'a str,
-    flash: &'a str,
     show_reply: bool,
     running: bool,
     listening: bool,
@@ -146,7 +143,6 @@ fn scene_json(rows: &NotchRows<'_>, open: bool, announce: bool) -> Result<String
     let scene = Scene {
         open,
         compact: rows.compact,
-        announce,
         phase: if muted { "muted" } else { phase_name(phase, rows) },
         title: if muted { "Muted" } else { title },
         detail: if muted {
@@ -158,11 +154,9 @@ fn scene_json(rows: &NotchRows<'_>, open: bool, announce: bool) -> Result<String
         },
         live: transcribing || phase == CompactPhase::Speaking,
         goal: if rows.speech == "Listening…" { "" } else { rows.speech },
-        plan: rows.thinking.trim(),
         tools: rows.tools.trim(),
+        history: rows.tool_history,
         reply: rows.output.trim(),
-        clock: rows.clock,
-        flash: rows.flash.filter(|(_, strength)| *strength > 0.5).map_or("", |(label, _)| label),
         show_reply: rows.show_compact_output,
         running: rows.running,
         listening: rows.listening,
@@ -356,9 +350,9 @@ fn pointer_screen(mtm: MainThreadMarker) -> Option<Retained<NSScreen>> {
 
 fn create(open_companion: Arc<AtomicBool>, quit: Arc<AtomicBool>) {
     // SAFETY: on the main thread, with a picture of the stated size.
-    unsafe { island::bua_notch_start(LOGO.as_ptr(), LOGO_SIDE, on_event) };
+    unsafe { island::bua_notch_start(on_event) };
     note_panel();
-    let spec = TraySpec::new("buadive", "Titan", TrayIcon::rgba(LOGO_SIDE as u32, LOGO_SIDE as u32, LOGO.to_vec()))
+    let spec = TraySpec::new("buadive", "Titan", TrayIcon::rgba(LOGO_SIDE, LOGO_SIDE, LOGO.to_vec()))
         .tooltip("Titan · Click to toggle the mic · Right-click to open or quit")
         .menu(vec![
             TrayItem::action(TrayCommand::Open.id().to_string(), "Open Titan"),
@@ -520,11 +514,12 @@ pub fn release_shortcut() {
 
 /// Draws every state of the notch, attached and floating, for `buadive snap --tab notch`.
 pub fn preview(path: &str) -> Result<()> {
+    let history = ["Opening Paint", "Clicking Brush", "Drawing 4 stroke(s)", "Selecting Red"].map(String::from);
     let base = NotchRows {
         flash: None, activity: Activity::Idle, clock: "14:08:37", seconds: 0.,
         speech: "Draw a house with a red roof",
         thinking: "Checking the roof and windows against the canvas.",
-        tools: "Drawing the roof and windows", tool_history: &[], output: "",
+        tools: "Drawing the roof and windows", tool_history: &history, output: "",
         show_compact_output: false, partial: "", network_badge: None, cli_startup: None,
         mic_problem: None, speaking: false, floating: false, compact: true, running: true, listening: true,
     };
@@ -551,7 +546,7 @@ pub fn preview(path: &str) -> Result<()> {
         // SAFETY: `snap` runs on the main thread, and every pointer outlives the call.
         let drawn = unsafe {
             island::bua_notch_picture(
-                LOGO.as_ptr(), LOGO_SIDE, json.as_ptr(), file.as_ptr(), housing.0, housing.1, floating,
+                json.as_ptr(), file.as_ptr(), housing.0, housing.1, floating,
             )
         };
         anyhow::ensure!(drawn, "Could not draw the notch as {}", file.to_string_lossy());

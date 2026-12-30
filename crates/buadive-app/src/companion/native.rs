@@ -12,7 +12,7 @@ use std::ffi::{c_char, CStr, CString};
 mod ffi {
     use std::ffi::c_char;
     unsafe extern "C" {
-        pub fn bua_window_start(rgba: *const u8, side: i32, on_action: extern "C" fn(*const c_char));
+        pub fn bua_window_start(on_action: extern "C" fn(*const c_char));
         pub fn bua_window_update(json: *const c_char) -> bool;
         pub fn bua_window_open();
         pub fn bua_window_hide();
@@ -20,13 +20,11 @@ mod ffi {
         pub fn bua_window_rest();
         pub fn bua_window_level(level: f32);
         pub fn bua_window_picture(
-            rgba: *const u8, side: i32, json: *const c_char, page: *const c_char, dark: bool, path: *const c_char,
+            json: *const c_char, page: *const c_char, dark: bool, path: *const c_char,
         ) -> bool;
     }
 }
 
-const LOGO: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/logo.rgba"));
-const LOGO_SIDE: i32 = 256;
 
 static HANDLE: Mutex<Option<AppHandle<CompanionState>>> = Mutex::new(None);
 
@@ -179,7 +177,7 @@ extern "C" fn on_action(json: *const c_char) {
 pub(super) fn start(handle: AppHandle<CompanionState>) {
     *HANDLE.lock() = Some(handle);
     // SAFETY: on the main thread, and the picture is part of the program.
-    unsafe { ffi::bua_window_start(LOGO.as_ptr(), LOGO_SIDE, on_action) };
+    unsafe { ffi::bua_window_start(on_action) };
 }
 
 pub(super) fn open(s: &CompanionState) {
@@ -412,7 +410,7 @@ pub(super) fn picture(s: &CompanionState, page: &str, path: &str) -> anyhow::Res
     let (json, page, file) = (CString::new(screen(s).to_string())?, CString::new(page)?, CString::new(path)?);
     // SAFETY: `snap` runs on the main thread, and every pointer outlives the call.
     let drawn = unsafe {
-        ffi::bua_window_picture(LOGO.as_ptr(), LOGO_SIDE, json.as_ptr(), page.as_ptr(), dark, file.as_ptr())
+        ffi::bua_window_picture(json.as_ptr(), page.as_ptr(), dark, file.as_ptr())
     };
     anyhow::ensure!(drawn, "The window could not be drawn");
     Ok(())

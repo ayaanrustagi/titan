@@ -24,6 +24,7 @@ enum Picture {
         let host = NSHostingView(rootView: page.view.environment(\.controlActiveState, .key).environment(\.appearsActive, true))
         let size = page.size ?? host.fittingSize
         let window = KeyWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
         window.isOpaque = false
         window.backgroundColor = .clear
         window.appearance = look
@@ -133,14 +134,5 @@ private final class KeyWindow: NSWindow {
 private struct Backdrop: View {
     let dark: Bool
 
-    var body: some View {
-        MeshGradient(width: 3, height: 3, points: [
-            [0, 0], [0.5, 0], [1, 0], [0, 0.5], [0.62, 0.42], [1, 0.5], [0, 1], [0.4, 1], [1, 1],
-        ], colors: [
-            .init(red: 0.10, green: 0.30, blue: 0.62), .init(red: 0.20, green: 0.52, blue: 0.80), .init(red: 0.95, green: 0.72, blue: 0.55),
-            .init(red: 0.12, green: 0.42, blue: 0.60), .init(red: 0.55, green: 0.62, blue: 0.78), .init(red: 0.92, green: 0.50, blue: 0.46),
-            .init(red: 0.06, green: 0.20, blue: 0.34), .init(red: 0.16, green: 0.44, blue: 0.50), .init(red: 0.40, green: 0.30, blue: 0.52),
-        ])
-        .brightness(dark ? -0.18 : 0)
-    }
+    var body: some View { Color(white: dark ? 0.17 : 0.84) }
 }

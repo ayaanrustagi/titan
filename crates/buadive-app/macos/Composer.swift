@@ -32,7 +32,7 @@ struct Composer: View {
 
     private var bar: some View {
         HStack(alignment: .bottom, spacing: 8) {
-            TextField("Message", text: $model.draft, prompt: Text("What would you like to do?"), axis: .vertical)
+            TextField("Message", text: $model.draft, prompt: Text(prompt), axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.title3)
                 .lineLimit(1...6)
@@ -49,24 +49,37 @@ struct Composer: View {
             GlassDrop(
                 title: state.voice.listening ? "Stop listening" : "Speak",
                 symbol: state.voice.listening ? "mic.fill" : "mic",
-                tint: state.voice.listening ? .accentColor : nil, action: model.speak)
+                tint: state.voice.listening ? .titan : nil
+            ) { spot in
+                model.director.press(at: spot)
+                model.speak()
+            }
                 .scaleEffect(1 + (state.voice.listening ? model.level * 0.12 : 0))
                 .glassEffectID("microphone", in: glass)
             if state.running {
-                GlassDrop(title: "Stop", symbol: "stop.fill", tint: .red) { model.send(.stop) }
+                GlassDrop(title: "Stop", symbol: "stop.fill", tint: .red) { _ in model.send(.stop) }
                     .glassEffectID("stop", in: glass)
             }
             if !state.running || !empty {
-                GlassDrop(title: "Send", symbol: "arrow.up", tint: .accentColor, action: model.submit)
+                GlassDrop(title: "Send", symbol: "arrow.up", tint: .titan) { spot in
+                    model.director.press(at: spot)
+                    model.submit()
+                }
                     .disabled(empty)
                     .glassEffectID("send", in: glass)
             }
         }
     }
 
-    /// What is being heard, or what just happened.
+    /// What is being heard appears where it would be typed.
+    private var prompt: String {
+        guard state.voice.listening else { return "What would you like to do?" }
+        return state.hearing.isEmpty ? "Listening…" : state.hearing
+    }
+
+    /// What just happened.
     @ViewBuilder private var passing: some View {
-        if let text = state.hearing.isEmpty ? model.message : state.hearing {
+        if let text = model.message {
             Text(text)
                 .font(.callout)
                 .foregroundStyle(.secondary)

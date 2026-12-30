@@ -38,6 +38,7 @@ final class WindowModel {
     @ObservationIgnored private var leaving: Task<Void, Never>?
     var draft = ""
     var confirmsClear = false
+    @ObservationIgnored let director = Director()
     @ObservationIgnored var send: (Action) -> Void = { _ in }
     @ObservationIgnored var openSettings: (SettingsPage) -> Void = { _ in }
 
@@ -47,6 +48,7 @@ final class WindowModel {
         if let toast = next.toast, toast.id != state.toast?.id { say(toast.text) }
         let grows = next.run?.id == state.run?.id && next.run?.events.count != state.run?.events.count
         withAnimation(grows || next.running != state.running ? .smooth(duration: 0.3) : nil) { state = next }
+        director.show(Mood(next))
     }
 
     private func say(_ text: String) {

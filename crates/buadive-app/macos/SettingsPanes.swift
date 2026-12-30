@@ -33,6 +33,7 @@ struct SettingsPane: View {
             }
         }
         .background { WindowGlass() }
+        .tint(.titan)
     }
 }
 

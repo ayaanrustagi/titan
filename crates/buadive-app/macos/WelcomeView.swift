@@ -35,6 +35,8 @@ struct WelcomeView: View {
         }
         .padding(22)
         .frame(width: 600, height: 620)
+        .background { Ground() }
+        .tint(.titan)
         .onChange(of: model.state.setup, initial: true) { old, new in
             guard let new else { return }
             withAnimation(old == new ? nil : Motion.resize) { page = new }
@@ -80,28 +82,23 @@ struct WelcomeView: View {
     }
 }
 
+/// The first thing anyone sees of him.
 private struct Hello: View {
-    var body: some View {
-        VStack(spacing: 16) {
-            Emblem(size: 104)
-            Text("Welcome to Titan").font(.system(size: 34, weight: .bold))
-            VStack(alignment: .leading, spacing: 18) {
-                feature("mic", "Speak a task", "Or type it. Titan opens apps, clicks and types for you.")
-                feature("eye", "Watch it happen", "The notch shows each step while it works.")
-                feature("arrow.triangle.branch", "Change your mind", "Keep talking and it follows, without starting over.")
-            }
-            .padding(.top, 10)
-            .frame(maxWidth: 400)
-        }
-    }
+    @State private var director = Director()
 
-    private func feature(_ symbol: String, _ title: String, _ text: String) -> some View {
-        HStack(spacing: 15) {
-            Image(systemName: symbol).font(.title2).foregroundStyle(.tint).frame(width: 34)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.headline)
-                Text(text).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+    var body: some View {
+        VStack(spacing: 26) {
+            TitanFace(height: 330, director: director)
+            VStack(spacing: 6) {
+                Text("I’m Titan.").font(.system(size: 34, weight: .bold))
+                Text("Say it or type it. I do it on your Mac.").font(.title3).foregroundStyle(.secondary)
             }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(.rect)
+        .onContinuousHover { phase in
+            guard !Motion.calm, case .active(let spot) = phase else { return }
+            director.look = CGPoint(x: max(-1, min(1, spot.x / 278 - 1)), y: max(-1, min(1, spot.y / 220 - 0.9)))
         }
     }
 }

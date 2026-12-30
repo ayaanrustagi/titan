@@ -10,19 +10,17 @@ enum Phase: String, Codable {
 struct IslandState: Codable, Equatable {
     var open = false
     var compact = true
-    /// The microphone was just switched, so say so in words for a moment.
-    var announce = false
     var phase = Phase.muted
+    /// `title` and `detail` say in words what the picture shows. VoiceOver reads them, and almost nothing else does.
     var title = ""
     var detail = ""
-    /// `detail` is what the user is saying right now, so its end matters more than its start.
+    /// `detail` is what the user is saying right now.
     var live = false
     var goal = ""
-    var plan = ""
     var tools = ""
+    /// The last steps, the newest at the end.
+    var history: [String] = []
     var reply = ""
-    var clock = ""
-    var flash = ""
     var showReply = false
     var running = false
     var listening = false
@@ -50,31 +48,32 @@ struct Metrics: Equatable {
     var corner: CGFloat
     var flare: CGFloat
 
-    static let replyLines = 5
-    static var replyFont: NSFont { .systemFont(ofSize: 13) }
+    static let replyLines = 3
+    static var replyFont: NSFont { .systemFont(ofSize: 14, weight: .medium) }
     static let lineRow: CGFloat = 28
-    static let detailRow: CGFloat = 23
+    static let edge: CGFloat = 20
 
-    init(_ s: IslandState, _ place: Place) {
+    /// Under the pointer it makes room for the buttons.
+    init(_ s: IslandState, _ place: Place, hovering: Bool = false) {
         let attached = !place.floating
         let housing = attached ? place.housing : .zero
         let inline = housing.width == 0
-        stage = Self.stage(s, inline: inline)
-        bar = inline ? (stage == .idle ? 30 : 38) : housing.height
+        stage = Self.stage(s)
+        bar = inline ? (stage == .idle ? 32 : 40) : housing.height
 
         let gap = inline ? 0 : housing.width
         switch stage {
-        case .idle: width = gap + (inline ? 118 : 72)
-        case .wings: width = inline ? 342 : gap + 132
-        case .line: width = max(gap + 160, 340)
-        case .reply: width = max(gap + 180, 372)
-        case .detail: width = max(gap + 300, 500)
+        case .idle: width = inline ? 48 : gap + 72
+        case .wings: width = gap + (inline ? 28 : 0) + (hovering ? 140 : 100)
+        case .line: width = max(gap + 110, 240)
+        case .reply: width = max(gap + 140, 330)
+        case .detail: width = max(gap + 180, 380)
         }
         switch stage {
         case .idle, .wings: height = bar
         case .line: height = bar + Self.lineRow
-        case .reply: height = bar + 24 + Self.replyHeight(s.reply, width: width - 36) + 18
-        case .detail: height = bar + 8 + Self.detailRow * 4 + 12
+        case .reply: height = bar + 4 + Self.replyHeight(s.reply, width: width - Self.edge * 2) + 18
+        case .detail: height = bar + 80
         }
         switch stage {
         case .idle: corner = inline ? bar / 2 : 11
@@ -86,14 +85,12 @@ struct Metrics: Equatable {
         flare = attached ? (stage == .idle ? 6 : stage <= .line ? 9 : 13) : 0
     }
 
-    private static func stage(_ s: IslandState, inline: Bool) -> Stage {
+    /// Pictures say it all, except an answer and a problem that somebody has to do something about.
+    private static func stage(_ s: IslandState) -> Stage {
         guard s.open else { return .idle }
         guard s.compact else { return .detail }
         if s.showReply { return .reply }
-        // Beside a camera there is no room for words, so they get a line of their own.
-        // Listening to silence needs none.
-        let silent = s.phase == .listening && s.detail.isEmpty && !s.announce
-        return inline || silent ? .wings : .line
+        return s.phase == .problem || s.phase == .network ? .line : .wings
     }
 
     static func replyHeight(_ text: String, width: CGFloat) -> CGFloat {

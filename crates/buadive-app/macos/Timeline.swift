@@ -22,8 +22,7 @@ struct Timeline: View {
                     }
                 }
                 if run.success == nil, model.state.running {
-                    Progress(status: model.state.status, thinking: model.state.thinking)
-                        .padding(.top, model.state.details ? 12 : 0)
+                    Progress(status: model.state.status, thinking: model.state.thinking).padding(.top, model.state.details ? 12 : 0)
                 }
             }
             .frame(maxWidth: Self.column)
@@ -100,11 +99,9 @@ struct Bubble: View {
     var body: some View {
         Text(text)
             .textSelection(.enabled)
-            .foregroundStyle(Color.onAccent)
             .padding(.horizontal, 13)
             .padding(.vertical, 8)
-            .background(Color.accentColor.gradient, in: .rect(cornerRadius: 18, style: .continuous))
-            .glassEffect(.clear, in: .rect(cornerRadius: 18, style: .continuous))
+            .glassEffect(.regular, in: .rect(cornerRadius: 18, style: .continuous))
             .frame(maxWidth: 460, alignment: .trailing)
             .frame(maxWidth: .infinity, alignment: .trailing)
             .accessibilityLabel("You: \(text)")
@@ -167,16 +164,13 @@ struct Progress: View {
     let thinking: String
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 10) {
-            ProgressView().controlSize(.small)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(status.isEmpty ? "Working…" : status).contentTransition(.opacity)
-                if !thinking.isEmpty {
-                    Text(thinking).font(.callout).foregroundStyle(.secondary).lineLimit(3).contentTransition(.opacity)
-                }
+        VStack(alignment: .leading, spacing: 4) {
+            Text(status.isEmpty ? "Working…" : status).contentTransition(.opacity)
+            if !thinking.isEmpty {
+                Text(thinking).font(.callout).foregroundStyle(.secondary).lineLimit(3).contentTransition(.opacity)
             }
         }
-        .animation(.smooth(duration: 0.25), value: status)
+        .animation(.smooth(duration: Beat.small), value: status)
     }
 }
 

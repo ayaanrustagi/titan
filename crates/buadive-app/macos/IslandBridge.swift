@@ -41,29 +41,6 @@ enum Island {
         return panel
     }
 
-    /// The logo's dark tile is not quite black, so it would show as a square on the notch.
-    /// The arrow is fully blue, which makes the blue channel its exact outline.
-    static func logo(_ rgba: UnsafePointer<UInt8>, side: Int) -> CGImage? {
-        let tile = 11.0
-        var pixels = [UInt8](UnsafeBufferPointer(start: rgba, count: side * side * 4))
-        for i in stride(from: 0, to: pixels.count, by: 4) {
-            let cover = max(0, (Double(pixels[i + 2]) - tile) / (255 - tile)) * Double(pixels[i + 3]) / 255
-            // Red and green lose the tile's share, which leaves them ready for a premultiplied image.
-            for channel in 0..<2 {
-                let own = Double(pixels[i + channel]) - 9 * (1 - cover)
-                pixels[i + channel] = UInt8(min(cover * 255, max(0, own)))
-            }
-            pixels[i + 2] = UInt8(cover * 255)
-            pixels[i + 3] = UInt8(cover * 255)
-        }
-        guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
-        return CGImage(
-            width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
-            space: CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-            provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-    }
-
     static func decode(_ json: UnsafePointer<CChar>) -> IslandState? {
         try? JSONDecoder().decode(IslandState.self, from: Data(String(cString: json).utf8))
     }
@@ -81,8 +58,7 @@ enum Island {
 }
 
 @MainActor @_cdecl("bua_notch_start")
-func buaNotchStart(_ rgba: UnsafePointer<UInt8>, _ side: Int32, _ callback: @escaping IslandCallback) {
-    Logo.image = Island.logo(rgba, side: Int(side))
+func buaNotchStart(_ callback: @escaping IslandCallback) {
     Island.model.send = { callback($0.rawValue) }
     if Island.panel == nil { Island.panel = Island.makePanel() }
 }
@@ -122,10 +98,9 @@ func buaNotchPlace(
 
 @MainActor @_cdecl("bua_notch_picture")
 func buaNotchPicture(
-    _ rgba: UnsafePointer<UInt8>, _ side: Int32, _ json: UnsafePointer<CChar>, _ path: UnsafePointer<CChar>,
+    _ json: UnsafePointer<CChar>, _ path: UnsafePointer<CChar>,
     _ housingWidth: Double, _ housingHeight: Double, _ floating: Bool
 ) -> Bool {
-    Logo.image = Island.logo(rgba, side: Int(side))
     guard let state = Island.decode(json) else { return false }
     let place = Place(
         housing: CGSize(width: housingWidth, height: housingHeight), floating: floating, inset: floating ? 12 : 0)
