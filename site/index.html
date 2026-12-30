@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Titan for Mac. Say it, and he does it.</title>
+<meta name="description" content="Titan lives in your Mac's notch. Tell him what you want, and he clicks, types and opens things for you. Free, and runs on the Claude plan you already have.">
+<link rel="canonical" href="https://titan.ayaanrustagi.com/">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Titan for Mac">
+<meta property="og:description" content="Say it, and he does it on your Mac.">
+<meta property="og:url" content="https://titan.ayaanrustagi.com/">
+<meta property="og:image" content="https://titan.ayaanrustagi.com/art/share.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Titan's dark helmet with glowing blue eyes, and the words Say it. He does it.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#09090a">
+<link rel="icon" href="art/icon.png">
+<link rel="preload" href="art/display.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="site.css">
+<script type="application/ld+json">
+{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Titan","operatingSystem":"macOS 26 or later","applicationCategory":"UtilitiesApplication","offers":{"@type":"Offer","price":"0","priceCurrency":"USD"},"url":"https://titan.ayaanrustagi.com/","downloadUrl":"https://github.com/ayaanrustagi/titan/releases/latest/download/Titan.dmg"}
+</script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<a class="skip" href="#get">Skip to the download</a>
+<header class="top">
+  <a class="name" href="#top">Titan</a>
+  <a href="https://github.com/ayaanrustagi/titan">GitHub</a>
+</header>
+
+<!-- The face and the MacBook, see site-src. -->
+<canvas id="stage" aria-hidden="true"></canvas>
+
+<main>
+  <section id="top" class="hero">
+    <div class="pitch">
+      <h1><span class="line"><span>Say it.</span></span> <span class="line"><span>He does it.</span></span></h1>
+      <div class="bar">
+        <p class="typed"><span class="sr">For example: play lo-fi on YouTube.</span><span id="typed" aria-hidden="true">Play lo-fi on YouTube</span><i aria-hidden="true"></i></p>
+        <a class="go" href="https://github.com/ayaanrustagi/titan/releases/latest/download/Titan.dmg">Download for Mac</a>
+      </div>
+    </div>
+  </section>
+
+  <section id="work" class="work" aria-label="How he works">
+    <div class="hold">
+      <div class="says">
+        <i></i>
+        <h2><span>“Make it dark.”</span></h2>
+        <h2><span>He finds the switch.</span></h2>
+        <h2><span>Done.</span></h2>
+      </div>
+    </div>
+  </section>
+
+  <section id="eyes" class="eyes">
+    <div class="moods">
+      <h2>His eyes tell you.</h2>
+      <div class="words">
+        <button type="button" data-mood="ready">Ready<small>Waiting for you</small></button>
+        <button type="button" data-mood="listening">Listening<small>He hears you</small></button>
+        <button type="button" data-mood="working">Working<small>Let him have the mouse</small></button>
+        <button type="button" data-mood="done">Done<small>All finished</small></button>
+        <button type="button" data-mood="stopped">Stopped<small>He needs you</small></button>
+      </div>
+    </div>
+  </section>
+
+  <section id="get" class="get">
+    <div class="ask">
+      <h2><span class="line"><span>Put him in your Mac.</span></span></h2>
+      <a class="go big" href="https://github.com/ayaanrustagi/titan/releases/latest/download/Titan.dmg">Download for Mac</a>
+      <p>Free. Needs Apple silicon, macOS 26 or later, and <a href="https://code.claude.com/docs/en/setup">Claude Code</a> signed in.</p>
+    </div>
+    <ul class="facts">
+      <li><svg viewBox="0 0 24 24"><path d="M4 7.5h16v11H4zM4 11h16"/></svg>Uses the Claude plan you already have. No API key.</li>
+      <li><svg viewBox="0 0 24 24"><path d="M8 12V6.500a1.500 1.500 0 0 1 3 0V11m0-5.500a1.500 1.500 0 0 1 3 0V11m0-3.500a1.500 1.500 0 0 1 3 0V14c0 4-2 6.500-5.500 6.500S7 18.500 5.200 15c-.7-1.500.8-2.600 1.900-1.500L8 14.500"/></svg>Asks before he sends, deletes or posts.</li>
+      <li><svg viewBox="0 0 24 24"><path d="M7 11V8a5 5 0 0 1 10 0v3M5.500 11h13v9h-13z"/></svg>Never touches your Claude sign-in.</li>
+    </ul>
+    <ol class="facts">
+      <li><b>1</b>Drag Titan onto Applications.</li>
+      <li><b>2</b>Open him. macOS will stop you once, because he isn’t registered with Apple.</li>
+      <li><b>3</b>System Settings, Privacy &amp; Security, Open Anyway.</li>
+    </ol>
+    <footer>
+      <a href="https://github.com/ayaanrustagi/titan">Source</a>
+      <a href="https://github.com/AliSharjeell/BUADive">Built on BUADive</a>
+      <span>Not made by Apple or Anthropic.</span>
+    </footer>
+  </section>
+</main>
+</body>
+</html>
