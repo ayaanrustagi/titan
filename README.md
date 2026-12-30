@@ -6,7 +6,7 @@
 
 <a href="https://github.com/ayaanrustagi/titan/releases/latest/download/Titan.dmg"><img src="docs/images/download.svg" width="300" alt="Download for Mac"></a>
 
-[Website](https://titan.ayaanrustagi.com) · [All releases](https://github.com/ayaanrustagi/titan/releases)
+[Website](https://ayaanrustagi.com/titan) · [All releases](https://github.com/ayaanrustagi/titan/releases)
 
 <br>
 
