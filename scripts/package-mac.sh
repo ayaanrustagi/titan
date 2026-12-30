@@ -44,8 +44,5 @@ if [ -n "${NOTARY_PROFILE:-}" ]; then
     xcrun stapler staple "$app"
 fi
 ditto -c -k --keepParent "$app" "$zip"
-mkdir "$stage/dmg"
-ditto "$app" "$stage/dmg/Titan.app"
-ln -s /Applications "$stage/dmg/Applications"
-hdiutil create -quiet -volname "Titan" -srcfolder "$stage/dmg" -format UDZO "$dmg"
+scripts/make-dmg.sh "$app" "$dmg"
 shasum -a 256 "$zip" "$dmg"
